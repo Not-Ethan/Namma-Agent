@@ -58,6 +58,18 @@ def test_install_sh_safety_rails():
     assert "\r" not in text                          # CRLF would break bash on the box
 
 
+def test_install_sh_builds_the_ui_with_node_18_plus():
+    """Ubuntu 22.04's apt Node is v12; Vite fails on it ("Unexpected reserved word",
+    hit on a stock Oracle box 2026-11-29). The installer must check the major version
+    and fetch a checksum-verified Node LTS instead of trusting apt's nodejs."""
+    text = (ROOT / "deploy" / "install.sh").read_text(encoding="utf-8")
+    assert "-ge 18" in text                                   # version gate, not just "is node present"
+    assert "nodejs.org/dist/latest-v22.x" in text
+    assert "SHASUMS256.txt" in text and "sha256sum -c" in text
+    assert "linux-$narch.tar.xz" in text and "aarch64" in text   # x64 + Oracle Ampere (arm64)
+    assert "apt-get install -y --no-install-recommends nodejs" not in text
+
+
 def test_install_sh_never_waits_for_a_dialog():
     """Under `curl | sudo bash` a needrestart/debconf dialog hangs the install
     (hit on a stock Oracle Ubuntu 22.04 box, 2026-11-29): apt must run

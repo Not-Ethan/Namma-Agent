@@ -5,13 +5,14 @@
 #
 # Sized for the 1 GB Oracle Always-Free E2.1.Micro but works on any apt box.
 # What it does (idempotent — safe to re-run; it upgrades in place):
-#   1. installs system packages (python3-venv, git, node for the UI build)
+#   1. installs system packages (python3-venv, git, curl, xz-utils)
 #   2. creates a 2 GB swap file if the box has < 2 GB RAM and no swap
 #      (the 1 GB box's survival step — the UI build and busy days need it)
 #   3. creates a 'namma' system user and clones/updates /opt/namma-agent
 #   4. venv + python deps (core + telegram-ready; no GUI/desktop extras)
 #   5. installs Ollama + the all-minilm embedding model (semantic memory recall)
-#   6. builds the web UI (skipped when a prebuilt dist/ ships in the tree)
+#   6. builds the web UI with Node 18+ (fetches Node 22 LTS when apt's is too old;
+#      skipped when a prebuilt dist/ ships in the tree)
 #   7. applies the server-lite config profile (only on first install)
 #   8. generates an access token into .env (only if missing)
 #   9. installs + starts the systemd service
@@ -56,7 +57,7 @@ fi
 say "1/10 System packages"
 run apt-get update -y
 run apt-get install -y --no-install-recommends \
-  python3 python3-venv python3-pip git ca-certificates curl
+  python3 python3-venv python3-pip git ca-certificates curl xz-utils
 
 say "2/10 Swap (the 1 GB box's survival step)"
 mem_kb=$(awk '/MemTotal/ {print $2}' /proc/meminfo)
@@ -147,8 +148,33 @@ say "6/10 Web UI"
 if [ -f "$INSTALL_DIR/namma_agent/webui/dist/index.html" ]; then
   echo "prebuilt dist/ present — skipping the Node build"
 else
-  if ! command -v node >/dev/null 2>&1; then
-    run apt-get install -y --no-install-recommends nodejs npm
+  # The UI build (Vite) needs Node 18+. Ubuntu 22.04's apt only has Node 12, so
+  # when there's no new-enough node, fetch the official LTS build from nodejs.org
+  # (checksum-verified) into a private folder used only for this build.
+  NODE_DIR="$INSTALL_DIR/.node"
+  node_ok() { command -v node >/dev/null 2>&1 && [ "$(node -v | sed -E 's/^v([0-9]+).*/\1/')" -ge 18 ]; }
+  if ! node_ok && [ -x "$NODE_DIR/bin/node" ]; then export PATH="$NODE_DIR/bin:$PATH"; fi
+  if ! node_ok; then
+    case "$(uname -m)" in
+      x86_64) narch=x64 ;;
+      aarch64|arm64) narch=arm64 ;;
+      *) echo "No Node 18+ build for $(uname -m): install Node 18+ yourself and re-run." >&2; exit 1 ;;
+    esac
+    node_base=https://nodejs.org/dist/latest-v22.x
+    if [ "$DRY" = 1 ]; then
+      echo "DRY: fetch Node 22 LTS (linux-$narch) from $node_base into $NODE_DIR"
+    else
+      sums=$(curl -fsSL "$node_base/SHASUMS256.txt")
+      node_file=$(printf '%s\n' "$sums" | awk -v a="-linux-$narch.tar.xz" 'substr($2, length($2)-length(a)+1) == a {print $2; exit}')
+      node_sum=$(printf '%s\n' "$sums" | awk -v f="$node_file" '$2 == f {print $1}')
+      echo "apt's Node is too old for the UI build: fetching $node_file (private copy in $NODE_DIR)"
+      curl -fsSL -o "/tmp/$node_file" "$node_base/$node_file"
+      echo "$node_sum  /tmp/$node_file" | sha256sum -c -
+      rm -rf "$NODE_DIR" && mkdir -p "$NODE_DIR"
+      tar -xJf "/tmp/$node_file" -C "$NODE_DIR" --strip-components=1
+      rm -f "/tmp/$node_file"
+      export PATH="$NODE_DIR/bin:$PATH"
+    fi
   fi
   echo "building the UI (few minutes on a small box — the swap file carries it)…"
   run sh -c "cd '$INSTALL_DIR/namma_agent/webui' && npm install --no-audit --no-fund && npm run build"
