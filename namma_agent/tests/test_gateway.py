@@ -256,6 +256,18 @@ def _free_port():
     return p
 
 
+def _free_udp_port():
+    """A UDP port the OS hands out on 0.0.0.0 — exactly how discovery binds. A free *TCP*
+    port on 127.0.0.1 can still be in a reserved/excluded UDP range on Windows (CI,
+    2026-11-29: WinError 10013, discovery off, the test failed)."""
+    import socket
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    s.bind(("0.0.0.0", 0))  # noqa: S104 — test-only probe for a bindable port
+    p = s.getsockname()[1]
+    s.close()
+    return p
+
+
 def test_lan_listener_serves_app_and_answers_discovery(monkeypatch):
     import json as _json
     import socket
@@ -268,7 +280,7 @@ def test_lan_listener_serves_app_and_answers_discovery(monkeypatch):
     monkeypatch.delenv("NAMMA_REMOTE_REQUIRES_KEY", raising=False)
     app = FastAPI()
     app.get("/ping")(lambda: {"pong": True})
-    lan = LanAccess(discovery_port=_free_port())
+    lan = LanAccess(discovery_port=_free_udp_port())
     port = _free_port()
     st = lan.start(app, port, "Jarvis")
     try:
@@ -308,7 +320,7 @@ def test_lan_port_in_use_is_reported():
     busy.listen(1)
     port = busy.getsockname()[1]
     try:
-        st = LanAccess(discovery_port=_free_port()).start(FastAPI(), port)
+        st = LanAccess(discovery_port=_free_udp_port()).start(FastAPI(), port)
         assert not st["enabled"] and "in use" in st["error"]
     finally:
         busy.close()
@@ -317,7 +329,7 @@ def test_lan_port_in_use_is_reported():
 def test_lan_routes_toggle_and_persist(store, monkeypatch):
     import namma_agent.core.lan as lanmod
     from namma_agent.core.lan import LanAccess
-    monkeypatch.setattr(lanmod, "_LAN", LanAccess(discovery_port=_free_port()))
+    monkeypatch.setattr(lanmod, "_LAN", LanAccess(discovery_port=_free_udp_port()))
     client, svc = _client(store, monkeypatch)
     port = _free_port()
     try:
@@ -339,7 +351,7 @@ def test_tunnel_route_reports_missing_binary(store, monkeypatch):
     import namma_agent.core.lan as lanmod
     from namma_agent.core import tunnel
     from namma_agent.core.lan import LanAccess
-    monkeypatch.setattr(lanmod, "_LAN", LanAccess(discovery_port=_free_port()))
+    monkeypatch.setattr(lanmod, "_LAN", LanAccess(discovery_port=_free_udp_port()))
     monkeypatch.setattr(tunnel, "find_tunnel_binary", lambda kind: None)
     client, _ = _client(store, monkeypatch)
     st = client.post("/api/gateway/tunnel", json={"kind": "cloudflared"}).json()
