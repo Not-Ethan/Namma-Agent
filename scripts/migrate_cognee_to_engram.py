@@ -48,10 +48,9 @@ except Exception:  # noqa: BLE001
 _REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(_REPO))
 
-from namma_agent.core.docscan import scan_text          # noqa: E402
-from namma_agent.core.engram.store import EngramStore   # noqa: E402
-from namma_agent.core.memory import Database            # noqa: E402
-
+from namma_agent.core.docscan import scan_text  # noqa: E402
+from namma_agent.core.engram.store import EngramStore  # noqa: E402
+from namma_agent.core.memory import Database  # noqa: E402
 
 # ── fetching the old graph ────────────────────────────────────────────────────
 

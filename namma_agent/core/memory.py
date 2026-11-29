@@ -20,12 +20,8 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Optional
 
-from namma_agent.core.memory_rooms import ROOMS_MIGRATIONS, ROOMS_SCHEMA, RoomsStoreMixin
-
-
-def _now() -> str:
-    return datetime.now(timezone.utc).isoformat()
-
+# one strictly-increasing clock for every table (see memory_rooms._now)
+from namma_agent.core.memory_rooms import ROOMS_MIGRATIONS, ROOMS_SCHEMA, RoomsStoreMixin, _now
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS sessions (

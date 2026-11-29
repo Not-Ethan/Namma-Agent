@@ -243,6 +243,9 @@ def package(ver: str):
                 shutil.copy2(icon, appdir / "namma-agent.png")
             out = DIST / f"{NAME}-{ver}-{_arch()}.AppImage"
             run(["appimagetool", appdir, out], cwd=BUILD)
+            # The AppImage carries the binary; a bare copy left in dist/ was uploaded to
+            # the Release as an unlabelled "NammaAgentInstaller" file (2.4.0).
+            binary.unlink(missing_ok=True)
             print(f"\nBuilt: {out}")
         else:
             print(f"\nappimagetool not found — raw binary is at {binary}")

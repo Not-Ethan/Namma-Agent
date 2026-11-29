@@ -17,10 +17,9 @@ jobs:
       fail-fast: false
       matrix:
         # macOS twice on purpose: macos-15 runners are Apple Silicon (arm64),
-        # macos-13 are Intel (x86_64) — one DMG per architecture, arch-suffixed
-        # by build.py, so users on the newest Macs get a native build instead
-        # of an unlabeled Intel one (or nothing).
-        os: [windows-latest, macos-15, macos-13, ubuntu-latest]
+        # macos-15-intel are Intel (x86_64) — one DMG per architecture, arch-suffixed
+        # by build.py. (macos-13 was retired: its 2.4.0 job sat queued for hours.)
+        os: [windows-latest, macos-15, macos-15-intel, ubuntu-latest]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -126,7 +125,10 @@ jobs:
 
       - name: Build the NSIS installer
         working-directory: desktop
-        run: npx electron-builder --win nsis --publish never -c.extraMetadata.version=${{ steps.ver.outputs.version }}
+        # bash and the long option form: PowerShell split "-c.extraMetadata.version=..." into a
+        # file path, so the 2.4.0 build failed (ENOENT desktop\.extraMetadata.version=2.4.0).
+        shell: bash
+        run: npx electron-builder --win nsis --publish never "--config.extraMetadata.version=${{ steps.ver.outputs.version }}"
 
       - name: Upload the desktop installer to the Release
         if: startsWith(github.ref, 'refs/tags/')

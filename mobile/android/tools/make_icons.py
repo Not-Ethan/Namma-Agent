@@ -14,7 +14,6 @@ into path data; ellipses with ``rotate(...)`` become rotated groups.
 """
 from __future__ import annotations
 
-import math
 import re
 import sys
 import xml.etree.ElementTree as ET

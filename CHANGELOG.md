@@ -29,79 +29,84 @@ redesigned interface, and a much more dependable agent. Everything since 2.3.2 i
   model can't get them wrong, and a **setup planner** (a behaviour tree) that
   drives setup step by step while the model still writes the replies.
 - **An Android app** that works like the desktop, links to your computer or a
-  hosted agent from anywhere, or **runs the agent on the phone itself**.
+  hosted agent, or **runs the agent on the phone itself**.
+- **Connect from any device:** desktop, phone, browser and messaging apps reach the
+  same agent, at home, on a VPS or over the internet, each with its own revocable key.
 - **Sub-agents that run in parallel**, **tool search** (about 70 % fewer
   tool-schema tokens), and a **memory graph** you can browse.
 
+### Android app (new)
+Install `NammaAgent-<ver>.apk` from the Release (a native Kotlin/Compose app, Android 8+).
+On first start it asks how to run: **link to your computer**, **link to a hosted agent**, or
+**run the agent on this phone**. You can add several agents and switch between them any time.
+
+- **Everything the desktop has, in a phone layout:** chats with live streaming, Thinking,
+  tool steps, approvals and the plan; Agent · Chat · **Setup** modes (secure fields go
+  straight to the vault); Projects; the Learning Room with native question cards and
+  lessons; agents and personas; memory (facts, search, and the knowledge graph with pan,
+  zoom, tap and **Fit**); automations; models (with the add-a-model wizard), tools, skills,
+  the MCP catalogue, messaging and linked devices; every Settings section from the desktop.
+- **Looks like the desktop:** the same five themes in light and dark, fonts (Cinzel, Gelasio,
+  JetBrains Mono), Tabler icons, Roman emblems, coin medallion, engraved persona coins and the
+  painted-paper backdrop, with a floating capsule bottom bar and the desktop's app icon.
+- **Sub-agents:** a live strip above the composer, with a card per sub-agent (steps, result,
+  tokens and budget) and **Stop**.
+- **Workspace sheet:** the desktop's side pane in phone form. A button in the chat's top bar
+  opens Runs, Plan, Files and Preview, grouped by prompt; tap a prompt to jump to it.
+- **Leave a running chat and come back:** its thinking, steps, plan and pending approvals are
+  all still there, and it keeps updating live.
+- **Maths and diagrams** render with the desktop's own KaTeX and mermaid, with tap to zoom;
+  a diagram's box keeps one height, so the chat never jumps while it loads. Tables line up,
+  stripe across, wrap before scrolling and render maths in cells.
+- **Read-aloud:** natural voices picked per language (Kannada, Hindi, Tamil, Telugu and more),
+  Markdown read as sentences (tables row by row, links by their text, no emoji names),
+  replies read while they stream, a player bar with pause, skip and speed, and
+  Settings → Voice. Voice dictation uses the phone's own speech engine.
+- **Token budget:** each reply shows time to first token and tokens used of the turn budget.
+- **Notifications:** routines, watchers, reminders and finished background tasks reach the
+  phone's inbox, also while the app is closed.
+- **The agent on the phone itself** (no computer or server): pick a provider (Anthropic,
+  Gemini, or any OpenAI-compatible one: OpenAI, OpenRouter, Groq, DeepSeek, Mistral, xAI,
+  OpenCode Zen or a custom URL), paste a key and pick a model from the live list. Keys are
+  sealed with the Android Keystore. It uses phone tools instead of a shell: web search and
+  fetch, files in its own folder, reminders and notifications, memory, and actions you
+  confirm (email, SMS, call, calendar, alarm, timer, map, share). Nothing is sent without you
+  tapping Send; deleting a file, reading the clipboard or saving to Downloads asks first.
+  Parallel sub-agents, approvals, the plan and Thinking work as on the desktop, with the
+  desktop's persona and prompt rules, adjustable step limits, and rate limits waited out
+  instead of failing the turn. (Projects and the Learning Room need a computer or server.)
+
+### Connect from any device
+One agent, reachable from every device you use. Each phone or computer pairs once with a
+one-time code (QR or typed) and gets **its own key you can revoke** (Settings → Devices,
+Telegram `/pair`, or `namma devices pair`). Pairing QRs are web links, so any camera app
+opens them; the app's scanner also reads inverted codes.
+
+| From | To | How |
+|---|---|---|
+| Desktop app | this computer | the default: the agent runs locally |
+| Desktop app | a VPS / Oracle Cloud agent | **Hosted agent** (tray → Runs on, or Settings → Devices), **over SSH** with the key you already use: no open ports, domain or HTTPS; the pairing code is made for you on the server. In hosted mode nothing runs on your PC. |
+| Phone | your computer, same Wi-Fi | Settings → Devices → **Allow phones on this Wi-Fi** (a key-protected listener on port 8765); the phone finds the agent by itself |
+| Phone | your computer, anywhere | **Share over the internet** (cloudflared or ngrok) |
+| Phone | a hosted agent | through the desktop app on the same Wi-Fi (it relays to the server; each phone still gets its own server key), or the agent's public URL from anywhere |
+| Phone | nothing else | **run the agent on the phone** (above) |
+| Browser | any agent | the same web UI at the agent's address, after pairing |
+| Telegram, WhatsApp, Signal, Discord, Slack | your agent | full clients: chats, projects, lessons, personas, memory, routines and approvals |
+
+- **Routes switch by themselves:** the desktop and the phone remember every address of an
+  agent (SSH, public URL, Wi-Fi) and move to one that answers when you change networks.
+- **A hosted agent that keeps working:** the desktop asks you to set it up again only when the
+  server refuses the login (SSH key refused, host key changed, key revoked). Network trouble
+  shows a *Reconnecting* page that retries by itself, and *This computer* no longer forgets
+  the hosted agent: switch back from the tray or Settings → Devices.
+- **A chat started on one device shows live on the others**, including its thinking and plan.
+- **From source:** `namma serve --lan` and `namma serve --tunnel cloudflared|ngrok` print a
+  pairing QR; remote callers must pair first.
+
 ### Added
-- **The agent can run on your phone, with no computer or server.** On the Android connect
-  screen choose *Run the agent on this phone*, pick a provider (Anthropic, Gemini, or any
-  OpenAI-compatible one: OpenAI, OpenRouter, Groq, DeepSeek, Mistral, xAI, OpenCode Zen or a
-  custom URL), paste a key and pick a model from the live list. Keys are sealed with the
-  Android Keystore. It uses phone tools instead of a shell: web search and fetch, files in
-  its own folder, reminders and notifications, memory, and intents you confirm (email, SMS,
-  call, calendar, alarm, timer, map, share). Nothing is sent without you tapping Send, and
-  deleting a file, reading the clipboard or saving to Downloads asks first. Parallel
-  sub-agents, approvals, the plan and Thinking work as on the desktop, with the desktop's
-  persona, prompt rules and OpenAI parameter handling.
-- **Sub-agents on Android:** a live strip above the composer, with cards for each sub-agent's
-  steps, result, tokens and budget, and **Stop**.
-- **Workspace sheet on Android:** the desktop side pane in phone form. A button in the chat's
-  top bar opens Runs, Plan, Files and Preview, grouped by prompt (tap a prompt to jump to it).
-- **Read-aloud rebuilt on Android:** natural voices picked per language (Kannada, Hindi,
-  Tamil and more), Markdown read as sentences (tables row by row, links by their text, no
-  emoji names), replies read while they stream, a player bar with pause, skip and speed, and
-  Settings → Voice.
-- **Token budget on the phone:** each reply shows time to first token and tokens used of the
-  turn budget; sub-agent cards show their tokens and limits.
 - **Sub-agent step limit setting** (Settings → Behavior, desktop and phone,
   `delegation.max_steps`): 0 follows the main tool step limit. On the phone's own agent, the
   tool step limit and the sub-agent step limit are now settings too (they were fixed at 16 and 8).
-- **Hosted agent that keeps working:** the desktop keeps a configured hosted agent and asks you
-  to set it up again only when the server refuses the login (SSH key refused, host key changed,
-  key revoked). Network trouble shows a *Reconnecting* page that retries by itself.
-  *This computer* no longer forgets the hosted agent: switch back from the tray or
-  Settings → Devices.
-- **Every valid route:** the desktop and the phone remember all addresses of an agent (SSH,
-  public URL, Wi-Fi) and switch to one that answers when you change networks.
-- **Android app** (`mobile/android/`): a native Kotlin/Compose app with a floating
-  capsule bottom bar. It covers chats with live streaming, tool steps and approvals;
-  Projects; the Learning Room with native question cards; agents and personas;
-  memory, automations, models, tools, skills, MCP, messaging and linked devices.
-  It also has background notifications, voice dictation and read-aloud using the
-  phone's own speech engines, several servers, and light/dark themes. Releases
-  attach `NammaAgent-<ver>.apk`.
-- **The Android app looks and works like the desktop app:** the same themes,
-  fonts (Cinzel, Gelasio, JetBrains Mono), Tabler icons, Roman emblems, coin
-  medallion, engraved persona coins and painted-paper backdrop; Agent · Chat ·
-  **Setup** modes (secure fields go straight to the vault); every Settings section
-  from the desktop, including the add-a-model wizard and the MCP catalogue; and a
-  first-run setup screen when the agent has no model yet.
-- **Hosted-agent mode for the desktop app:** choose *This computer* or *Hosted agent*
-  (tray → Runs on, or Settings → Devices). Connect to a VPS / Oracle Cloud agent **over SSH**
-  with the key you already use: no open ports, domain or HTTPS. The pairing code is made
-  for you on the server. In hosted mode nothing runs on your PC.
-- **Phones through the desktop:** in hosted mode, *Allow phones on this Wi-Fi* relays phones
-  to the hosted agent; each phone pairs with the server and gets its own key.
-- **QR codes that work with any camera:** pairing QRs are now web links that open a small
-  page on the agent, which hands the code to the app. The QR is drawn in the browser, so
-  no `segno` is needed. Terminal QRs are always dark-on-light, and the app's scanner also
-  reads inverted codes.
-- **Android:** the desktop's app icon; maths (KaTeX) and mermaid diagrams render like the
-  desktop, with tap to zoom; the Memory tab shows the knowledge graph (pan, zoom, tap an
-  entity); full answers in lessons; menus open on their chips; dark mode and the brand
-  coin fixed.
-- **Reach the desktop app from your phone:** Settings → Devices → **Allow phones
-  on this Wi-Fi** (a key-protected listener on port 8765) and **Share over the
-  internet** (cloudflared / ngrok). The phone app finds agents on your Wi-Fi by
-  itself, so a pairing QR no longer needs a typed address.
-- **Linked devices.** Each phone or computer gets its own revocable key through a
-  one-time pairing code with a QR: Settings → **Devices**, Telegram `/pair`, or
-  `namma devices pair`. Routines, watchers and reminders reach the phone's inbox.
-- **Test from source on your phone:** `namma serve --lan` and
-  `namma serve --tunnel cloudflared|ngrok` print a pairing QR. Remote callers
-  must pair first.
-- **The desktop app can use a hosted agent:** Tray → *Connect to a remote agent…*.
 - **Telegram is a full client.** It now has projects (`/projects`, `/project new`,
   `/note`, `/add`), Learning Room lessons (`/learn`, `/modules`, `/continue`) with
   tap-to-answer questions, `/persona`, `/memory`, `/remember`, `/routines`,

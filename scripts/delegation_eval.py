@@ -23,7 +23,10 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from namma_agent.core.delegation_eval import (  # noqa: E402
-    CappedProvider, OracleProvider, format_report, run_eval,
+    CappedProvider,
+    OracleProvider,
+    format_report,
+    run_eval,
 )
 
 

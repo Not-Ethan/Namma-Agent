@@ -16,8 +16,9 @@ Mixed into :class:`namma_agent.core.memory.Database`. Tables (created in
 from __future__ import annotations
 
 import json
+import threading
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Optional
 
 ROOMS_SCHEMA = """
@@ -92,8 +93,25 @@ ROOMS_MIGRATIONS = [
 ]
 
 
+_clock_lock = threading.Lock()
+_last_stamp: Optional[datetime] = None
+
+
 def _now() -> str:
-    return datetime.now(timezone.utc).isoformat()
+    """UTC ISO timestamp, strictly increasing within the process.
+
+    Lesson rewinds compare these ("recorded after the snapshot"). Windows clocks before
+    Python 3.13 tick in ~15 ms steps, so a snapshot and the answer graded right after it
+    got the same stamp and the answer survived a rewind (CI, 2026-11-29). A repeat is
+    bumped by a microsecond, which keeps every ordering by time correct.
+    """
+    global _last_stamp
+    with _clock_lock:
+        now = datetime.now(timezone.utc)
+        if _last_stamp is not None and now <= _last_stamp:
+            now = _last_stamp + timedelta(microseconds=1)
+        _last_stamp = now
+    return now.isoformat()
 
 
 def blank_lesson() -> dict:

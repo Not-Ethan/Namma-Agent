@@ -647,6 +647,28 @@ def test_the_lesson_transcript_keeps_the_newest_within_budget():
 
 # ── owner report 2026-11-28 12:14: refused question → raw block → regenerate ──
 
+def test_regenerate_rewinds_even_when_the_clock_does_not_tick(monkeypatch):
+    """Windows clocks before Python 3.13 tick in ~15 ms steps: a lesson snapshot and the
+    answer graded right after it shared one timestamp and the answer survived a rewind
+    (CI failure, 2026-11-29). Freeze the clock to reproduce that on any OS."""
+    from datetime import datetime as real_dt
+    from datetime import timezone as tz
+
+    from namma_agent.core import memory_rooms
+
+    frozen = real_dt(2026, 11, 29, 12, 0, 0, tzinfo=tz.utc)
+
+    class FrozenClock(real_dt):
+        @classmethod
+        def now(cls, tz=None):  # noqa: ARG003 — same signature as datetime.now
+            return frozen
+
+    monkeypatch.setattr(memory_rooms, "datetime", FrozenClock)
+    stamps = [memory_rooms._now() for _ in range(5)]
+    assert stamps == sorted(stamps) and len(set(stamps)) == 5     # strictly increasing
+    test_regenerate_rewinds_the_lesson_with_the_chat()
+
+
 def test_regenerate_rewinds_the_lesson_with_the_chat():
     from fastapi.testclient import TestClient
 
