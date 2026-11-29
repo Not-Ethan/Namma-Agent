@@ -16,6 +16,9 @@ based on [Keep a Changelog](https://keepachangelog.com/).
   subject/predicate/object, so the graph stayed empty however much you told it. Each
   core save now gets its triple in the background, and the memory consolidation pass
   backfills facts already stored without one.
+- **The approval card asks in plain words.** It reused the activity log's past-tense
+  labels, so a pending delete read "Needs your approval to run Deleted a file". It now
+  reads "Needs your approval to delete a file — <path>".
 
 ## [2.4.2] — 2026-11-30
 

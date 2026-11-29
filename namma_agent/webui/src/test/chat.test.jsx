@@ -85,4 +85,13 @@ describe("smoke: send and approve", () => {
     fireEvent.click(screen.getByText("Allow once"));
     expect(onApprove).toHaveBeenCalledWith(7, true, "once");
   });
+
+  it("asks in the present tense: 'approval to delete a file', not 'run Deleted a file'", async () => {
+    const { toolAction } = await import("../components/Activity.jsx");
+    render(<StepList items={[{ kind: "approval", id: 8, tool: "delete_path", args: { path: "D:\\logs" } }]} onApprove={() => {}} />);
+    expect(screen.getByText("delete a file — D:\\logs")).toBeTruthy();
+    expect(screen.queryByText(/Deleted a file/)).toBeNull();
+    expect(toolAction("run_shell", { command: "ls" })).toBe("run a command — ls");
+    expect(toolAction("some_new_tool", {})).toBe("run Some New Tool");     // unknown tools still read right
+  });
 });

@@ -52,6 +52,25 @@ export function toolLabel(tool, args = {}) {
   return detail ? `${verb} — ${detail}` : verb;
 }
 
+// The same phrase as a request, for things that haven't happened yet: the approval
+// card said "Needs your approval to run Deleted a file" (seen recording the 2.4 demo).
+const BASE_VERBS = {
+  Ran: "run", Deleted: "delete", Wrote: "write", Moved: "move", Copied: "copy",
+  Created: "create", Sent: "send", Opened: "open", Organized: "organize", Saved: "save",
+  Forgot: "forget", Started: "start", Cancelled: "cancel", Set: "set", Completed: "complete",
+  Added: "add", Read: "read", Searched: "search", Listed: "list", Captured: "capture",
+  Checked: "check", Fetched: "fetch", Recalled: "recall", Looked: "look", Used: "use",
+  Delegated: "delegate", Drew: "draw", Built: "build", Pinged: "ping", Updated: "update",
+  Crawled: "crawl",
+};
+
+export function toolAction(tool, args = {}) {
+  const label = toolLabel(tool, args);
+  const [first, ...rest] = label.split(" ");
+  const base = BASE_VERBS[first];
+  return base ? [base, ...rest].join(" ") : `run ${label}`;
+}
+
 // Status icon — the same visual language as the TodoPanel: spinning ring while a
 // step runs, green check when it succeeded, red cross when it failed.
 export function StatusIcon({ state, size = 14 }) {
@@ -149,7 +168,7 @@ function ApprovalCard({ item, onApprove }) {
         <IconAlertTriangle size={15} stroke={2} className="mt-0.5 shrink-0 text-warning" aria-hidden="true" />
         <div className="min-w-0 flex-1">
           <div className="text-sm text-fg">
-            Needs your approval to run <span className="font-medium">{toolLabel(item.tool, item.args)}</span>.
+            Needs your approval to <span className="font-medium">{toolAction(item.tool, item.args)}</span>.
           </div>
           {hasArgs && (
             <button type="button" onClick={() => setOpen((o) => !o)}
