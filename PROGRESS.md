@@ -2609,6 +2609,16 @@ From `STAND_OUT.md`:
 
 ## 10. Change log
 
+- **2026-11-30 (launch kit: session 1 complete):** recorded on the installed 2.4.2 desktop app (demo profile, its own Electron `--user-data-dir`, so the owner's settings are untouched).
+  - **D10 (1 min 56 s):** Settings → Devices → Use a hosted agent → Over SSH. It pairs, the chat home loads from the VPS, and "Which machine are you running on?" asks for approval to run `hostname && uname -a`, then answers `namma`, `6.8.0-1062-oracle`.
+  - **D09 (67 s):** "Watch ~/inbox on this server and message me on Telegram when a new invoice arrives" → plan, `create_watcher` approval, then Settings → Watchers shows "Invoice folder".
+  - **P02 (26 s):** `INV-2041.pdf` dropped into the server inbox. The watcher fired on its next 2-minute check, and the Telegram banner opens to the file-change message. The notification shade, which showed the owner's Gmail/ChatGPT notifications, was cut out and the raw take deleted.
+
+  Session 1 = T02, T01, T05 + P01, P05, D10, D09 + P02.
+
+  The phone is still in demo/stay-awake mode for session 4. Do Not Disturb is off and the bot chat is unmuted (both were needed for P02).
+
+  To blur in the edit: the server IP and the key path in D10, and the owner's Telegram name in P01.
 - **2026-11-30 (release 2.4.2: desktop boot pages load):** recording D10 on the installed 2.4.0 desktop app, Settings → Devices → "Use a hosted agent…" showed a blank window. Remote debugging (`--remote-debugging-port`) showed `chrome-error://chromewebdata/`, and direct navigation to the bundled `connect.html` failed with `ERR_FILE_NOT_FOUND` in every URL form. Cause: the release fuse `grantFileProtocolExtraPrivileges: false` (electron-builder.yml, ae806a4) stops `file://` from reading inside `app.asar`, and the shell loaded its boot pages (connect/splash/error/reconnect) via `file://`. So hosted mode could not be set up from any packaged Windows build since 2.4.0. Fix: new `desktop/src/pages.js` serves the pages on a privileged `namma-page://app/<file>` scheme (`protocol.handle`, the main process's asar-aware fs, a plain file name with a known type only, no paths). `main.js` builds page URLs with it, and `isBootPage` / `will-navigate` check the scheme. The fuse stays on. New desktop test (URL shape, every page resolves, traversal/other-host/unknown-type rejected, no `file://` page URL left in main.js, scheme registered before ready). Desktop shell 30 passed. Verified on a local packaged build (`npm run dist:dir`, fuses applied): `host.change("configure")` lands on `namma-page://app/connect.html` with its heading, the SSH form and the desktop API. Version 2.4.2, CHANGELOG 2.4.2 (this plus the flagged-page and .env BOM fixes).
 - **2026-11-30 (fix: .env with a byte-order mark):** the demo desktop profile opened on the first-run wizard although its `.env` held the OpenAI key: the launch kit's `set_keys.ps1` wrote it with PowerShell 5.1 `Set-Content -Encoding utf8`, which adds a BOM, and `config._load_env_path` read it as plain utf-8, so the first key became `﻿OPENAI_API_KEY`. Now read as `utf-8-sig`. New test `test_load_dotenv_reads_a_file_saved_with_a_bom` (fails on the old code). `set_keys.ps1` writes without a BOM. Python 1,856 passed, 3 skipped.
 - **2026-11-30 (launch kit: session 1 recordings):** recorded in `D:\NammaLaunch\clips`:
