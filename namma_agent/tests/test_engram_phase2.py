@@ -218,3 +218,57 @@ def test_render_lists_installed_tools(monkeypatch, tmp_path):
     block = mem.render()
     assert "Installed tools:" in block and str(exe) in block
     assert "Before saying a program is missing" in block
+
+
+# ── core-memory saves reach the graph (2026-11-30) ───────────────────────────
+
+class TripleBrain(Provider):
+    """Extraction answers with one fact + triple; everything else is an empty list."""
+    name = "triple"
+
+    def __init__(self):
+        super().__init__(model="triple")
+
+    def is_available(self):
+        return True
+
+    def generate(self, messages, tools=None, stream=False, on_token=None, on_thinking=None):
+        system = (messages[0].get("content") or "") if messages else ""
+        if "graph triple" in system:
+            return LLMResponse(content='[{"text": "The user is vegetarian.", "kind": "preference", '
+                                       '"subject": "user", "subject_type": "person", '
+                                       '"predicate": "prefers", "object": "vegetarian food", '
+                                       '"object_type": "concept", "importance": 0.8}]')
+        return LLMResponse(content="[]")
+
+
+@pytest.fixture
+def tsvc():
+    return NammaAgentService(config={"database": {"path": ":memory:"}},
+                             provider=TripleBrain(), registry=ToolRegistry())
+
+
+def test_a_core_memory_save_gets_its_graph_triple(tsvc):
+    """A model that always saves with block='user' stored text-only facts, so the
+    Memory graph stayed empty (seen on gpt-5.4-mini while recording the launch)."""
+    r = tsvc.registry.execute("memory_save", {"text": "The user is vegetarian.", "block": "user"})
+    assert r.ok, r.error
+    tsvc.engram.writer._q.join()                       # the background enrich job ran
+    [item] = [i for i in tsvc.engram.store.list_items(limit=10) if i.get("source") == "core"]
+    assert (item["subject"], item["predicate"], item["object"]) == ("user", "prefers", "vegetarian food")
+    g = tsvc.memory_graph()
+    assert g["counts"]["edges"] == 1
+    assert {n["label"] for n in g["nodes"]} >= {"vegetarian food"}
+    # One fact, not two: enrichment never adds a duplicate item.
+    assert len([i for i in tsvc.engram.store.list_items(limit=10)]) == 1
+
+
+def test_consolidation_backfills_tripleless_facts_and_never_overwrites(tsvc):
+    store = tsvc.engram.store
+    plain = store.add_item("The user is vegetarian.", kind="preference", source="core")
+    kept = store.add_item("The user lives in Pune", subject="user", predicate="lives_in", object="Pune")
+    assert tsvc.engram.consolidator._step_enrich() == 1
+    assert store.get_item(plain)["predicate"] == "prefers"
+    assert store.get_item(kept)["object"] == "Pune"
+    assert store.fill_triple(kept, "user", "lives_in", "Mumbai") is False
+    assert store.tripleless_items() == []

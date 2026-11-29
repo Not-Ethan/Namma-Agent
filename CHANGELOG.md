@@ -11,6 +11,11 @@ based on [Keep a Changelog](https://keepachangelog.com/).
   tools (~4k). A model that asked for 1,200 per child left all of them stopping "partial"
   after one search. Budgets below 20,000 are raised to 20,000, and the tool schema now
   says what the number covers.
+- **Facts saved to core memory show up in the memory graph.** A core-memory save
+  (`memory_save` with a block, which some models always use) stored plain text with no
+  subject/predicate/object, so the graph stayed empty however much you told it. Each
+  core save now gets its triple in the background, and the memory consolidation pass
+  backfills facts already stored without one.
 
 ## [2.4.2] — 2026-11-30
 

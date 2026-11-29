@@ -188,7 +188,10 @@ def register_memory_tools(registry: ToolRegistry, db: Database,
         # Core entries are also durable facts — stored directly (not through the
         # background pipeline) so an explicit save is recallable immediately and
         # survives even when no model is reachable.
-        eng.store.add_item(text, kind="preference", importance=0.9, source="core")
+        item_id = eng.store.add_item(text, kind="preference", importance=0.9, source="core")
+        # Text-only so it's recallable at once; the graph triple follows in the
+        # background (models that always pin to core left the graph empty).
+        eng.writer.queue_enrich(item_id, text)
         note = f" ({r.get('note')})" if r.get("note") else ""
         prefix = ("Pinned to always-visible core memory" if promoted
                   else "Saved to core memory")

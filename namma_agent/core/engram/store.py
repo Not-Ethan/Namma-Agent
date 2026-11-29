@@ -221,6 +221,44 @@ class EngramStore:
             self.conn.commit()
         return item_id
 
+    def fill_triple(self, item_id: str, subject: str, predicate: str, object: str,
+                    subject_type: Optional[str] = None,
+                    object_type: Optional[str] = None) -> bool:
+        """Give a fact that has NO triple yet its subject/predicate/object (a core-
+        memory save is stored as plain text first). Never overwrites an existing
+        triple. The caller links it into the graph (:meth:`link_item`)."""
+        s, p, o = (str(subject or "").strip(), str(predicate or "").strip(),
+                   str(object or "").strip())
+        if not (s and p and o):
+            return False
+        with self._lock:
+            row = self.conn.execute(
+                "SELECT rowid AS rid, text, subject, predicate, object, screen_status "
+                "FROM memory_items WHERE id=?", (item_id,)).fetchone()
+            if not row or (row["subject"] and row["predicate"] and row["object"]):
+                return False
+            self.conn.execute(
+                "UPDATE memory_items SET subject=?, predicate=?, object=?, "
+                "subject_type=?, object_type=? WHERE id=?",
+                (s, p, o, subject_type or None, object_type or None, item_id))
+            if row["screen_status"] == "ok":
+                self.conn.execute("DELETE FROM memory_items_fts WHERE rowid=?", (row["rid"],))
+                self.conn.execute(
+                    "INSERT INTO memory_items_fts (rowid, text, subject, object) VALUES (?,?,?,?)",
+                    (row["rid"], row["text"], s, o))
+            self.conn.commit()
+        return True
+
+    def tripleless_items(self, limit: int = 25) -> list[dict]:
+        """Live facts with no graph triple (oldest first), for the enrich pass."""
+        with self._lock:
+            rows = self.conn.execute(
+                "SELECT * FROM memory_items WHERE screen_status='ok' AND expired_at IS NULL "
+                "AND archived_at IS NULL AND kind != 'insight' AND (subject IS NULL OR "
+                "subject='' OR predicate IS NULL OR predicate='' OR object IS NULL OR "
+                "object='') ORDER BY created_at LIMIT ?", (int(limit),)).fetchall()
+        return [dict(r) for r in rows]
+
     def get_item(self, item_id: str) -> Optional[dict]:
         with self._lock:
             row = self.conn.execute(

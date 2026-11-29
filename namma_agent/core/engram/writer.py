@@ -100,6 +100,8 @@ Set "core" ONLY for identity-grade durable facts (name, role, standing preferenc
 a lasting instruction) — the small always-in-context memory. Otherwise null."""
 
 _FENCE_RE = re.compile(r"^```[a-z]*\s*|\s*```$", re.MULTILINE)
+#: Queue marker: a job that adds a graph triple to an existing fact (queue_enrich).
+_ENRICH = "\x00enrich:"
 
 
 def _opt_str(value) -> Optional[str]:
@@ -221,10 +223,33 @@ class EngramWriter:
         except queue.Full:
             logger.debug("[engram] write queue full — dropping an item")
 
+    def queue_enrich(self, item_id: str, text: str) -> None:
+        """In the background, give a fact stored as plain text its graph triple."""
+        if item_id and (text or "").strip():
+            self._enqueue(text, "", _ENRICH + item_id, False)
+
+    def enrich_item(self, item_id: str, text: str) -> bool:
+        """Extract the triple for ONE existing fact and link it into the graph. Core-
+        memory saves (memory_save block='user'…) are stored as text only, so a model
+        that always saves that way left the memory graph empty (2026-11-30). Adds no
+        fact; never replaces a triple the fact already has."""
+        for cand in self._extract(text, ""):
+            if cand.get("subject") and cand.get("predicate") and cand.get("object"):
+                if self.store.fill_triple(item_id, cand["subject"], cand["predicate"],
+                                          cand["object"], _opt_str(cand.get("subject_type")),
+                                          _opt_str(cand.get("object_type"))):
+                    self.store.link_item(item_id)
+                    return True
+                return False
+        return False
+
     def _run(self) -> None:
         while True:
             text, reply, source, explicit = self._q.get()
             try:
+                if source.startswith(_ENRICH):
+                    self.enrich_item(source[len(_ENRICH):], text)
+                    continue
                 self.process(text, reply, source, explicit=explicit)
             except Exception as exc:  # noqa: BLE001 — memory failures never surface
                 logger.warning("[engram] write pipeline failed: %s", exc)

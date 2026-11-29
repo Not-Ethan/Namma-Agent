@@ -16,7 +16,9 @@ One run = a pass of independent, individually-budgeted steps that make memory
   7. **audit**      — a batch of live facts is scored for durable, user-relevant
                       value (Memory Quality), catching a write pipeline that is
                       storing noise — which recall@k structurally cannot see
-  8. **environment**— the L5 host model is re-probed (new drives/tools show up)
+  8. **enrich**     — facts stored as plain text (core-memory saves) get their
+                      graph triple, so the memory graph shows them
+  9. **environment**— the L5 host model is re-probed (new drives/tools show up)
 
 Every model call goes through the writer's provider getter — the model the user
 selected in Settings — and shares the writer's hourly budget. Every step is
@@ -160,6 +162,7 @@ class Consolidator:
                 ("skills_reinforced", self._step_skill_usage),
                 ("core_compacted", self._step_compact_core),
                 ("memory_quality", self._step_memory_quality),
+                ("triples_added", self._step_enrich),
                 ("environment_refreshed", self._step_environment),
             ):
                 try:
@@ -206,6 +209,15 @@ class Consolidator:
             if result and result.get("op") in ("ADD", "UPDATE"):
                 promoted += 1
         return promoted
+
+    def _step_enrich(self) -> int:
+        """Facts stored as plain text (core-memory saves, raw explicit remembers)
+        get their graph triple, so the memory graph shows them. Bounded per run."""
+        added = 0
+        for item in self.store.tripleless_items(limit=12):
+            if self.writer.enrich_item(item["id"], item["text"]):
+                added += 1
+        return added
 
     def _step_merge(self) -> int:
         return (self.store.merge_exact_duplicates()
