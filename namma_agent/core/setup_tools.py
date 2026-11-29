@@ -22,11 +22,114 @@ SETUP_TOOLS = (
     "setup_status", "setup_catalog", "request_secret",
     "save_provider", "save_model", "verify_provider",
     "mcp_detect", "mcp_add_server", "mcp_remove_server", "mcp_list_servers",
+    "mcp_registry_search",
     "integration_status", "gws_auth_login", "mail_add_account", "mail_test_account",
     "web_search", "web_extract",
 )
 
 _ENV_RE = re.compile(r"^[A-Z][A-Z0-9_]{2,63}$")
+
+# MCP servers added this turn, per chat: the agent checks their status after
+# the model's reply (core/setup_tree.verify_added) so a "connected!" claim is
+# never left unchecked.
+_RECENT_ADDS: dict[str, list[str]] = {}
+
+REGISTRY_URL = "https://registry.modelcontextprotocol.io/v0/servers"
+_HTTP_TYPES = ("http", "https", "sse", "streamable-http", "streamable_http", "streamablehttp", "remote")
+
+
+def _slug(name: str) -> str:
+    out = re.sub(r"[^A-Za-z0-9_.-]+", "-", str(name or "")).strip("-._")[:40]
+    return out if out and out[0].isalnum() else ""
+
+
+def _derive_name(server: dict) -> str:
+    """A server name from what we have: the URL's host ("mcp.deepwiki.com" →
+    "deepwiki") or the package in the command ("@upstash/context7-mcp" →
+    "context7-mcp")."""
+    from urllib.parse import urlparse
+    url = str(server.get("url") or "")
+    if url:
+        host = (urlparse(url).hostname or "").lower()
+        labels = [x for x in host.split(".") if x not in ("mcp", "api", "www", "server", "app")]
+        if len(labels) >= 2:
+            return _slug(labels[-2])
+        if labels:
+            return _slug(labels[0])
+    cmd = server.get("command")
+    parts = cmd if isinstance(cmd, list) else str(cmd or "").split()
+    parts += [str(a) for a in server.get("args") or []]
+    pkgs = [p for p in parts if p and not p.startswith("-") and p not in ("npx", "uvx", "docker", "run", "node", "python", "-y")]
+    if pkgs:
+        return _slug(pkgs[-1].split("/")[-1].split("@")[0] or pkgs[-1])
+    return ""
+
+
+def server_from_args(args: dict) -> dict:
+    """Accept what models actually send for a custom MCP server: a ``server``
+    object, or flat ``name`` / ``url`` / ``command`` / ``args`` / ``transport``
+    / ``type`` / ``headers`` / ``env`` fields, or both (a top-level name was
+    silently dropped before: the DeepWiki failure, 2026-11-27). Returns one
+    server entry (still to be validated)."""
+    srv = dict(args.get("server") or {}) if isinstance(args.get("server"), dict) else {}
+    for key in ("name", "url", "command", "args", "transport", "type", "headers", "env", "cwd",
+                "connect_timeout"):
+        val = args.get(key)
+        if val not in (None, "", [], {}) and key not in srv:
+            srv[key] = val
+    kind = str(srv.pop("type", "") or "").lower()
+    if kind in _HTTP_TYPES:
+        srv["transport"] = "http"
+    elif kind == "stdio":
+        srv["transport"] = "stdio"
+    if str(srv.get("transport", "")).lower() in _HTTP_TYPES:
+        srv["transport"] = "http"
+    if srv.get("url") and not srv.get("transport"):
+        srv["transport"] = "http"
+    srv["name"] = _slug(srv.get("name")) or _derive_name(srv) or "server"
+    return srv
+
+
+def registry_search(query: str, limit: int = 5, fetch=None) -> list[dict]:
+    """Candidates from the official MCP Registry, each with a ready ``server``
+    entry for ``mcp_add_server``. Search there is fuzzy (forks and paid
+    wrappers rank high), so callers treat these as hints next to the
+    service's own docs. ``fetch(url) -> dict`` is injectable for tests."""
+    import urllib.parse
+
+    from namma_agent.mcp.config import _from_registry_server_json
+
+    q = re.sub(r"\b(mcp|server|the|official|for|me|setup|set up|configure|add|connect)\b", " ",
+               (query or "").lower())
+    q = re.sub(r"\s+", " ", q).strip()
+    if not q:
+        return []
+    url = f"{REGISTRY_URL}?search={urllib.parse.quote(q)}&limit={max(1, min(int(limit), 10))}"
+    if fetch is None:
+        import urllib.request
+
+        def fetch(u):
+            req = urllib.request.Request(u, headers={"Accept": "application/json",
+                                                     "User-Agent": "namma-agent-setup"})
+            with urllib.request.urlopen(req, timeout=8) as r:  # noqa: S310 — fixed https host
+                return json.loads(r.read().decode("utf-8", "replace") or "{}")
+    data = fetch(url) or {}
+    out = []
+    for row in data.get("servers") or []:
+        srv = row.get("server") if isinstance(row, dict) and isinstance(row.get("server"), dict) else row
+        if not isinstance(srv, dict):
+            continue
+        entries = _from_registry_server_json(srv)
+        needs = sorted({h.get("name") for r in srv.get("remotes") or [] for h in r.get("headers") or []
+                        if isinstance(h, dict) and h.get("name")})
+        env = sorted({v.get("name") for p in srv.get("packages") or []
+                      for v in (p.get("environment_variables") or p.get("environmentVariables") or [])
+                      if isinstance(v, dict) and v.get("name")})
+        out.append({"name": srv.get("name"), "description": (srv.get("description") or "")[:200],
+                    "repository": (srv.get("repository") or {}).get("url", ""),
+                    "server": entries[0] if entries else None,
+                    "needs_headers": needs, "needs_env": env})
+    return out
 
 
 def _j(obj) -> str:
@@ -79,6 +182,9 @@ def setup_context(service) -> str:
     except Exception:  # noqa: BLE001
         pass
     lines.append("- AI providers: setup_catalog kind \"providers\" lists them all.")
+    lines.append("- ANY OTHER MCP server the user names (not in the list above): find its official "
+                 "setup with mcp_registry_search and/or web_search, then mcp_add_server with name + "
+                 "url (remote) or name + command (local); a key only if its docs require one.")
     return "\n".join(lines)
 
 
@@ -181,13 +287,24 @@ def register_setup_tools(registry: ToolRegistry, service) -> None:
             if not built["ok"]:
                 return ToolResult(ok=False, content="", error=_j(built["errors"]))
             entry = built["servers"][0]
-        elif isinstance(args.get("server"), dict):
-            entry = args["server"]
+        elif any(args.get(k) for k in ("server", "url", "command")):
+            entry = server_from_args(args)
         else:
-            return ToolResult(ok=False, content="", error="give a preset (+ params) or a server object")
+            return ToolResult(ok=False, content="", error=(
+                "give a catalogue preset (+ params), or a custom server: "
+                "{name, url} for a remote server (add headers like "
+                "{\"Authorization\": \"Bearer ${MY_TOKEN}\"} if it needs a key), or "
+                "{name, command: [\"npx\", \"-y\", \"package\"], env} for a local one"))
         r = service.mcp_add_server(entry, replace=bool(args.get("replace")))
         if not r.get("ok"):
-            return ToolResult(ok=False, content="", error=_j(r.get("errors")))
+            return ToolResult(ok=False, content="", error=_j(r.get("errors")) + (
+                " — fix the named field and call mcp_add_server again (a remote server needs "
+                "an https url; a local one a command list; pass replace=true to update an existing one)."))
+        try:
+            from namma_agent.core.interactive import get_current_session
+            _RECENT_ADDS.setdefault(get_current_session() or "", []).append(r["server"])
+        except Exception:  # noqa: BLE001
+            pass
         missing = sorted({w["field"].strip("${}") for w in r.get("warnings", [])
                           if w["field"].startswith("${")})
         msg = (f"Added MCP server '{r['server']}'; it is connecting in the background — "
@@ -195,6 +312,17 @@ def register_setup_tools(registry: ToolRegistry, service) -> None:
         if missing:
             msg += f" Missing secrets: {', '.join(missing)} — call request_secret for each."
         return ToolResult(ok=True, content=msg)
+
+    def registry_lookup(args: dict) -> ToolResult:
+        try:
+            rows = registry_search(str(args.get("query") or ""), int(args.get("limit") or 5))
+        except Exception as exc:  # noqa: BLE001 — offline, registry down
+            return ToolResult(ok=False, content="", error=f"MCP Registry unreachable: {exc}. "
+                                                          "Use web_search for the official setup.")
+        if not rows:
+            return ToolResult(ok=True, content="No matches in the MCP Registry. Search the web for "
+                                               "the service's official MCP server.")
+        return ToolResult(ok=True, content=_j(rows))
 
     def remove_server(args: dict) -> ToolResult:
         r = service.mcp_remove_server(args.get("name", ""))
@@ -291,13 +419,27 @@ def register_setup_tools(registry: ToolRegistry, service) -> None:
     reg("mcp_detect", "What this machine can run for MCP: node/npx, uvx, Docker (and whether "
         "its engine runs), free disk, servers already set up in Claude Desktop/Cursor/VS Code, "
         "Docker MCP images.", obj, detect, category="setup")
-    reg("mcp_add_server", "Add an MCP server from a catalogue preset (+ params) or a full server "
-        "object, then start it in the background. Launches third-party code, so it needs the "
-        "user's approval.",
+    reg("mcp_add_server", "Add an MCP server, then start it in the background. Either a "
+        "catalogue `preset` (+ params), or ANY other server: a remote one with `name` + `url` "
+        "(+ `headers`, e.g. {\"Authorization\": \"Bearer ${MY_TOKEN}\"} with the token saved "
+        "via request_secret), or a local one with `name` + `command` list (+ `env`). A full "
+        "`server` object also works. Launches third-party code, so the user approves it.",
         {"type": "object", "properties": {
             "preset": {"type": "string"}, "params": {"type": "object"},
-            "name": {"type": "string"}, "server": {"type": "object"},
+            "name": {"type": "string", "description": "short id, e.g. deepwiki"},
+            "url": {"type": "string", "description": "remote (streamable HTTP) endpoint"},
+            "command": {"type": "array", "items": {"type": "string"},
+                        "description": "local server, e.g. [\"npx\", \"-y\", \"@scope/pkg\"]"},
+            "headers": {"type": "object"}, "env": {"type": "object"},
+            "server": {"type": "object"},
             "replace": {"type": "boolean"}}}, add_server, destructive=True, category="setup")
+    reg("mcp_registry_search", "Search the official MCP Registry for a server by name. Returns "
+        "candidates with a ready `server` entry for mcp_add_server and the headers/env they "
+        "need. Results are fuzzy (forks and paid wrappers appear), so prefer the one from the "
+        "service's own publisher, and confirm with its docs when unsure.",
+        {"type": "object", "properties": {"query": {"type": "string"},
+                                          "limit": {"type": "integer"}},
+         "required": ["query"]}, registry_lookup, category="setup")
     reg("mcp_remove_server", "Remove an MCP server (stops it and drops its tools).",
         {"type": "object", "properties": {"name": {"type": "string"}}, "required": ["name"]},
         remove_server, destructive=True, category="setup")

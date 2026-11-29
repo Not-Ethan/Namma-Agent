@@ -1301,6 +1301,19 @@ def register_agent_tools(registry: ToolRegistry, agent, provider, db,
     }
     _skills_schema = {"type": "array", "items": {"type": "string"},
                       "description": "names of skills whose procedure the child should follow"}
+    # Personas a child can be given (2026-11-27). The list is read at start-up;
+    # an id added later still works (validated when the child is created).
+    try:
+        _persona_lines = "; ".join(
+            f"{p['id']} ({p['best_for']})" for p in _list_personas()
+            if p["id"] != "core" and p.get("best_for"))
+    except Exception:  # noqa: BLE001
+        _persona_lines = ""
+    _persona_schema = {"type": "string", "description": (
+        "optional persona id: the child works and reports in that persona's manner, "
+        "and the user sees its portrait on the run. Only when the task matches a "
+        "persona's strength" + (f": {_persona_lines}" if _persona_lines else "") + ". "
+        "Research and fact-finding get no persona: omit it.")}
 
     registry.register(
         name="delegate_task",
@@ -1319,16 +1332,17 @@ def register_agent_tools(registry: ToolRegistry, agent, provider, db,
                             "description": "facts, paths, constraints the child needs from this conversation"},
                 "tasks": {"type": "array",
                           "description": ("fan-out: one child per item — a goal string or an "
-                                          "object {goal, context, toolsets, skills, name}"),
+                                          "object {goal, context, toolsets, skills, name, persona}"),
                           "items": {"anyOf": [
                               {"type": "string"},
                               {"type": "object", "properties": {
                                   "goal": {"type": "string"}, "context": {"type": "string"},
                                   "name": {"type": "string"}, "toolsets": _toolsets_schema,
-                                  "skills": _skills_schema}}]}},
+                                  "skills": _skills_schema, "persona": _persona_schema}}]}},
                 "role": {"type": "string", "enum": ["leaf", "orchestrator"]},
                 "toolsets": _toolsets_schema,
                 "skills": _skills_schema,
+                "persona": _persona_schema,
                 "budget": _budget_schema,
                 "task": {"type": "string", "description": "alias of goal"},
             },
@@ -1349,6 +1363,7 @@ def register_agent_tools(registry: ToolRegistry, agent, provider, db,
                 "goal": {"type": "string", "description": "the task, stated fully"},
                 "context": {"type": "string", "description": "what the sub-agent needs to know"},
                 "name": {"type": "string", "description": "short human label for the task"},
+                "persona": _persona_schema,
                 "toolsets": _toolsets_schema,
                 "skills": _skills_schema,
                 "budget": _budget_schema,

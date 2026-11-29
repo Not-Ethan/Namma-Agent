@@ -1,6 +1,6 @@
 import { createContext, lazy, Suspense, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { BrowserRouter, Routes, Route, Outlet, matchPath, useLocation, useNavigate } from "react-router-dom";
-import { fetchConfig, fetchOnboarding, fileChat, getAuthToken, listProjects, renameSession, setAuthToken, useNammaAgent } from "./api.js";
+import { fetchConfig, fetchOnboarding, fetchVersion, fileChat, getAuthToken, listProjects, renameSession, setAuthToken, useNammaAgent } from "./api.js";
 import Logo from "./components/Logo.jsx";
 import Sidebar from "./components/Sidebar.jsx";
 import PasswordPrompt from "./components/PasswordPrompt.jsx";
@@ -18,6 +18,8 @@ import RightPane from "./components/shell/RightPane.jsx";
 import { CommandPalette, ConfirmDialog, Skeleton, Toaster, isDialogOpen } from "./components/ui/index.js";
 import { SETTINGS_GROUPS, settingsPath, sectionSlug } from "./settingsSections.js";
 import { MODES } from "./roles.js";
+import { needsProviderWizard, versionJustChanged } from "./onboarding.js";
+import { sidebarSessions } from "./sessionList.js";
 
 // Phase 6 code-splitting: Settings and every non-chat route load on demand, so
 // the core bundle carries only the shell and the chat.
@@ -65,6 +67,8 @@ function Shell() {
   const [titleSlot, setTitleSlot] = useState(null);  // main panel titlebar slot (views portal into it)
   // Hermes layout: the right working-context pane (runs, plan). Remembered.
   const [rightPane, setRightPaneState] = useState(() => localStorage.getItem("namma-right-pane") === "open");
+  // Which side-panel tab to bring forward (the lesson's "Ask a doubt" button).
+  const [paneFocus, setPaneFocus] = useState(null);
   const setRightPane = (open) => { setRightPaneState(open); localStorage.setItem("namma-right-pane", open ? "open" : "closed"); };
   const [collapsed, setCollapsed] = useState(false);
   // Theme = a named palette (default|slate|classic|mono) × light/dark mode. Migrate
@@ -105,9 +109,25 @@ function Shell() {
   // Phase 5 first run: no model the app can call yet → the provider onboarding
   // screen (at least one provider is required). Re-checked when Settings closes.
   const [needsProvider, setNeedsProvider] = useState(false);
-  const checkOnboarding = () => fetchOnboarding().then((o) => setNeedsProvider(o?.provider_ready === false));
+  // Only a FIRST run gets the wizard: once any model is configured the app
+  // opens on the chat home, including right after an update.
+  const checkOnboarding = () => fetchOnboarding().then((o) => setNeedsProvider(needsProviderWizard(o)));
   useEffect(() => { checkOnboarding(); }, []);
+  // Right after an update, open on the chat home once (with a fresh chat), not
+  // on whatever page or wizard was last showing.
+  useEffect(() => {
+    fetchVersion().then((v) => {
+      if (versionJustChanged(v?.version) && location.pathname !== "/") navigate("/", { replace: true });
+    });
+  }, []);
   useEffect(() => { refreshProjects(); }, []);
+  // "Ask a doubt" in a lesson: open the side panel on its Doubts tab.
+  useEffect(() => {
+    const open = () => { setPaneFocus({ tab: "doubts", at: Date.now() }); setRightPane(true); };
+    window.addEventListener("namma-open-doubts", open);
+    return () => window.removeEventListener("namma-open-doubts", open);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
   // Guarantee copy/cut/paste app-wide even inside the pywebview desktop window,
   // where the native shortcuts are often not wired.
   useEffect(() => installClipboardShortcuts(), []);
@@ -217,6 +237,14 @@ function Shell() {
     );
   }
 
+  // Phase 12: the side doubt desk for the open module chat (Magister's room).
+  const chatCtx = namma_agent.chatContext;
+  const doubtDesk = chatCtx?.room?.id === "magister" && chatCtx?.topic?.module_id
+    ? { topicId: chatCtx.topic.id, moduleId: chatCtx.topic.module_id, moduleTitle: chatCtx.topic.module,
+        sessionData: namma_agent.sessionData, hydrateSession: namma_agent.hydrateSession,
+        sendIn: namma_agent.sendIn, stopIn: namma_agent.stopIn }
+    : null;
+
   const ctx = {
     ...namma_agent, config, assistantName, theme, themeName, dark, setThemeName, toggleDark, projects, refreshProjects, confirmAction,
     openChat: (id) => { openSession(id); navigate("/"); },
@@ -234,7 +262,7 @@ function Shell() {
                         rightPaneOpen={rightPane} onToggleRightPane={() => setRightPane(!rightPane)} />
       <div className="flex-1 flex min-h-0">
       <Sidebar
-        sessions={sessions} projects={projects} busySessions={namma_agent.busySessions}
+        sessions={sidebarSessions(sessions)} projects={projects} busySessions={namma_agent.busySessions}
         onNew={() => { newChat(); navigate("/"); }}
         onOpen={(id) => { openSession(id); navigate("/"); }}
         onDelete={removeSession}
@@ -266,9 +294,13 @@ function Shell() {
           <Outlet context={ctx} />
         </ErrorBoundary>
       </div>
-      {rightPane && <RightPane runs={namma_agent.runs} todos={namma_agent.todos} messages={namma_agent.messages} onClose={() => setRightPane(false)} />}
+      {rightPane && <RightPane runs={namma_agent.runs} todos={namma_agent.todos} todosFor={namma_agent.todosFor} messages={namma_agent.messages} working={["thinking", "queued", "stopping"].includes(namma_agent.status)} onClose={() => setRightPane(false)}
+                               focusTab={paneFocus} doubt={doubtDesk} />}
       </div>
       <StatusBar connected={namma_agent.connected} mode={namma_agent.mode} modelLabel={currentModelLabel}
+                 room={onChatRoute ? (namma_agent.chatContext?.room?.room === "projects" && namma_agent.projectMode === "plan"
+                   ? { role: "Mensor", title: "Plan", emblem: "mensor", description: "Read-only planner." }
+                   : (namma_agent.chatContext?.room || null)) : null}
                  busy={["thinking", "queued"].includes(namma_agent.status)}
                  onOpenModelPicker={openModelPicker} onOpenPalette={() => setPaletteOpen(true)} />
 

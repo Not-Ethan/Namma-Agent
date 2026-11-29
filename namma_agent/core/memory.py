@@ -20,6 +20,8 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Optional
 
+from namma_agent.core.memory_rooms import ROOMS_MIGRATIONS, ROOMS_SCHEMA, RoomsStoreMixin
+
 
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
@@ -277,7 +279,7 @@ def action_record(steps: list) -> str:
 # Sidebar label for a chat that has started but has no reply (or title) yet.
 UNTITLED_SESSION = "Untitled session"
 
-class Database:
+class Database(RoomsStoreMixin):
     """Thread-safe single-connection SQLite store."""
 
     def __init__(self, path: str = "data/namma_agent.db"):
@@ -289,13 +291,14 @@ class Database:
         self._lock = threading.RLock()
         with self._lock:
             self.conn.executescript(_SCHEMA)
+            self.conn.executescript(ROOMS_SCHEMA)
             self.conn.commit()
             self._migrate_sessions()
             self._backfill_turns_fts()
 
     def _migrate_sessions(self) -> None:
         """Add post-release `sessions` columns idempotently (projects/learning)."""
-        for stmt in _SESSION_MIGRATIONS:
+        for stmt in [*_SESSION_MIGRATIONS, *ROOMS_MIGRATIONS]:
             try:
                 self.conn.execute(stmt)
             except sqlite3.OperationalError:
@@ -378,6 +381,14 @@ class Database:
         return turn_id
 
     # -- message actions (Phase 4: regenerate / edit / branch / delete) ---------
+
+    def turn_exists(self, session_id: str, turn_id: int) -> bool:
+        """Whether a turn row is still there (a regenerate / edit may have rewound
+        the chat past it while its turn was still winding down)."""
+        with self._lock:
+            row = self.conn.execute("SELECT 1 FROM turns WHERE session_id=? AND id=?",
+                                    (session_id, int(turn_id))).fetchone()
+        return row is not None
 
     def delete_turn(self, session_id: str, turn_id: int) -> bool:
         with self._lock:
@@ -814,7 +825,7 @@ class Database:
     def get_project(self, project_id: str) -> Optional[dict]:
         with self._lock:
             row = self.conn.execute(
-                "SELECT id, name, description, created_at, updated_at, archived "
+                "SELECT id, name, description, created_at, updated_at, archived, workspace "
                 "FROM projects WHERE id=?", (project_id,)
             ).fetchone()
         return dict(row) if row else None
@@ -1272,6 +1283,7 @@ class Database:
             return False
         sessions = [topic["session_id"]] + [
             m["session_id"] for m in (topic.get("plan") or []) if m.get("session_id")]
+        sessions += self.doubt_session_ids(topic_id)
         with self._lock:
             for sid in sessions:
                 ids = [r["id"] for r in self.conn.execute(
@@ -1281,6 +1293,9 @@ class Database:
                 self.conn.execute("DELETE FROM sessions WHERE id=?", (sid,))
             self.conn.execute("DELETE FROM learning_quizzes WHERE topic_id=?", (topic_id,))
             self.conn.execute("DELETE FROM learning_artifacts WHERE topic_id=?", (topic_id,))
+            for table in ("learning_lessons", "learning_questions", "learning_attempts",
+                          "learning_reviews", "learning_misconceptions", "learning_lesson_history"):
+                self.conn.execute(f"DELETE FROM {table} WHERE topic_id=?", (topic_id,))
             self._delete_scope_memory("learning", topic_id)
             self.conn.execute("DELETE FROM learning_topics WHERE id=?", (topic_id,))
             self.conn.commit()

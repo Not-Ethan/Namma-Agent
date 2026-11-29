@@ -3,8 +3,16 @@
 Makes `winget install namma-agent` possible (Phase 5 — Windows first-class).
 
 winget doesn't host binaries — it's a manifest index ([microsoft/winget-pkgs](https://github.com/microsoft/winget-pkgs))
-pointing at our GitHub-release installer (`NammaAgentInstaller-<ver>.exe`, built
-by `.github/workflows/release.yml`). A manifest must embed the SHA-256 of the
+pointing at our GitHub-release installer. Two targets (`--target`):
+
+- **`desktop`** (default since 2.4.0, Phase 14) — the Electron desktop app's NSIS
+  setup, `NammaAgentSetup-<ver>.exe` (`desktop/electron-builder.yml`, per user, no
+  admin). winget drives NSIS natively (`InstallerType: nullsoft` → `/S`), and the
+  manifest declares the `namma://` protocol the setup registers.
+- **`installer`** — the older Python installer app, `NammaAgentInstaller-<ver>.exe`
+  (silent switch `--cli`, notes below).
+
+Both are built by `.github/workflows/release.yml`. A manifest must embed the SHA-256 of the
 real released asset, so it's generated per release, not hand-kept:
 
 ```powershell

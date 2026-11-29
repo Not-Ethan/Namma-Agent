@@ -309,6 +309,40 @@ def test_openai_adaptive_reasoning_effort_repair(monkeypatch):
     assert calls[1].get("reasoning_effort") == "none"
 
 
+def test_reasoning_echo_dropped_when_the_host_rejects_it(monkeypatch):
+    """Groq's gpt-oss streams reasoning but 400s when it's echoed back on history."""
+    calls = []
+
+    class DummyClient:
+        class chat:
+            class completions:
+                @staticmethod
+                def create(**kwargs):
+                    calls.append(kwargs)
+                    if any("reasoning_content" in m for m in kwargs["messages"]):
+                        raise RuntimeError(
+                            "Error code: 400 - {'error': {'message': \"'messages.2' : for 'role:assistant' the "
+                            "following must be satisfied[('messages.2' : property 'reasoning_content' is unsupported)]\"}}"
+                        )
+                    class DummyChoice:
+                        message = type("Msg", (), {"content": "ok", "tool_calls": None, "reasoning_content": ""})()
+                        finish_reason = "stop"
+                    return type("Resp", (), {"choices": [DummyChoice()], "usage": None})()
+
+    p = OpenAICompatProvider(model="openai/gpt-oss-120b")
+    monkeypatch.setattr(p, "_client", lambda: DummyClient())
+    history = [
+        {"role": "user", "content": "plan it"},
+        {"role": "assistant", "content": "", "reasoning_content": "We need a plan."},
+        {"role": "user", "content": "go on"},
+    ]
+    assert p.generate(history).content == "ok"
+    assert len(calls) == 2   # repaired immediately, no backoff retries
+    # Later calls skip the field up front instead of failing first.
+    assert p.generate(history).content == "ok"
+    assert len(calls) == 3
+
+
 def test_openai_temperature_restricted_for_gpt56(monkeypatch):
     p = OpenAICompatProvider(model="gpt-5.6-terra", temperature=0.3)
     assert p._is_temperature_restricted_model() is True

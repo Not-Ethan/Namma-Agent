@@ -2,7 +2,7 @@
 // (Phase 9 W1 — replaces the hand-drawn path table).
 import {
   IconActivity, IconAdjustmentsHorizontal, IconBell, IconBrain, IconCalendarRepeat, IconChartLine,
-  IconCpu, IconEye, IconHistory, IconInfoCircle, IconMessages, IconPackage, IconPalette,
+  IconCpu, IconDevices, IconEye, IconHistory, IconInfoCircle, IconMessages, IconPackage, IconPalette,
   IconPlug, IconShieldCheck, IconSparkles, IconTool, IconUserCircle, IconWorld,
 } from "@tabler/icons-react";
 
@@ -18,6 +18,7 @@ export const TAB_ICONS = {
   Packs: IconPackage,
   Browser: IconWorld,
   Messaging: IconMessages,
+  Devices: IconDevices,
   Memory: IconBrain,
   Security: IconShieldCheck,
   Checkpoints: IconHistory,

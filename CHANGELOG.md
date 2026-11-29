@@ -3,36 +3,274 @@
 All notable changes to this project are documented here. The format is loosely
 based on [Keep a Changelog](https://keepachangelog.com/).
 
-## [Unreleased]
+## [2.4.0] — 2026-11-29
+
+The first release of the **Namma Agent desktop app** and the **Android app**, a
+redesigned interface, and a much more dependable agent. Everything since 2.3.2 is below.
+
+### Highlights
+- **A real desktop app for Windows** (Electron): a per-user installer and
+  uninstaller, a tray icon, native notifications, start at login, `namma://`
+  links, and **automatic updates** from GitHub Releases. Updating keeps your
+  chats, settings and keys, and opens straight on the chat home.
+- **A redesigned interface**: a Hermes-style layout with a slim title band,
+  side panel (Runs, Plan, Files, Preview), status bar, command palette
+  (Ctrl+K), settings that save themselves, five themes in light and dark, and
+  painted-paper chat backgrounds.
+- **Roman roles and personas.** The modes are roles (Imperator acts, Scriba
+  talks, Architectus sets things up, Legatus does delegated work), and five
+  personas (Caesar, Cicero, Augustus, Seneca, Aurelius) change *how* the
+  assistant works. The main agent can now give a sub-agent the persona that
+  fits its job.
+- **WhatsApp, rebuilt**: link your own number by QR code or pairing code, or
+  connect Meta's Business Cloud API, from one step-by-step panel.
+- **A decision layer** around the model: cheap rules that make the calls with
+  one right answer (open the secure key field, close a finished plan), so the
+  model can't get them wrong, and a **setup planner** (a behaviour tree) that
+  drives setup step by step while the model still writes the replies.
+- **An Android app** that works like the desktop, links to your computer or a
+  hosted agent from anywhere, or **runs the agent on the phone itself**.
+- **Sub-agents that run in parallel**, **tool search** (about 70 % fewer
+  tool-schema tokens), and a **memory graph** you can browse.
 
 ### Added
+- **The agent can run on your phone, with no computer or server.** On the Android connect
+  screen choose *Run the agent on this phone*, pick a provider (Anthropic, Gemini, or any
+  OpenAI-compatible one: OpenAI, OpenRouter, Groq, DeepSeek, Mistral, xAI, OpenCode Zen or a
+  custom URL), paste a key and pick a model from the live list. Keys are sealed with the
+  Android Keystore. It uses phone tools instead of a shell: web search and fetch, files in
+  its own folder, reminders and notifications, memory, and intents you confirm (email, SMS,
+  call, calendar, alarm, timer, map, share). Nothing is sent without you tapping Send, and
+  deleting a file, reading the clipboard or saving to Downloads asks first. Parallel
+  sub-agents, approvals, the plan and Thinking work as on the desktop, with the desktop's
+  persona, prompt rules and OpenAI parameter handling.
+- **Sub-agents on Android:** a live strip above the composer, with cards for each sub-agent's
+  steps, result, tokens and budget, and **Stop**.
+- **Workspace sheet on Android:** the desktop side pane in phone form. A button in the chat's
+  top bar opens Runs, Plan, Files and Preview, grouped by prompt (tap a prompt to jump to it).
+- **Read-aloud rebuilt on Android:** natural voices picked per language (Kannada, Hindi,
+  Tamil and more), Markdown read as sentences (tables row by row, links by their text, no
+  emoji names), replies read while they stream, a player bar with pause, skip and speed, and
+  Settings → Voice.
+- **Token budget on the phone:** each reply shows time to first token and tokens used of the
+  turn budget; sub-agent cards show their tokens and limits.
+- **Sub-agent step limit setting** (Settings → Behavior, desktop and phone,
+  `delegation.max_steps`): 0 follows the main tool step limit. On the phone's own agent, the
+  tool step limit and the sub-agent step limit are now settings too (they were fixed at 16 and 8).
+- **Hosted agent that keeps working:** the desktop keeps a configured hosted agent and asks you
+  to set it up again only when the server refuses the login (SSH key refused, host key changed,
+  key revoked). Network trouble shows a *Reconnecting* page that retries by itself.
+  *This computer* no longer forgets the hosted agent: switch back from the tray or
+  Settings → Devices.
+- **Every valid route:** the desktop and the phone remember all addresses of an agent (SSH,
+  public URL, Wi-Fi) and switch to one that answers when you change networks.
+- **Android app** (`mobile/android/`): a native Kotlin/Compose app with a floating
+  capsule bottom bar. It covers chats with live streaming, tool steps and approvals;
+  Projects; the Learning Room with native question cards; agents and personas;
+  memory, automations, models, tools, skills, MCP, messaging and linked devices.
+  It also has background notifications, voice dictation and read-aloud using the
+  phone's own speech engines, several servers, and light/dark themes. Releases
+  attach `NammaAgent-<ver>.apk`.
+- **The Android app looks and works like the desktop app:** the same themes,
+  fonts (Cinzel, Gelasio, JetBrains Mono), Tabler icons, Roman emblems, coin
+  medallion, engraved persona coins and painted-paper backdrop; Agent · Chat ·
+  **Setup** modes (secure fields go straight to the vault); every Settings section
+  from the desktop, including the add-a-model wizard and the MCP catalogue; and a
+  first-run setup screen when the agent has no model yet.
+- **Hosted-agent mode for the desktop app:** choose *This computer* or *Hosted agent*
+  (tray → Runs on, or Settings → Devices). Connect to a VPS / Oracle Cloud agent **over SSH**
+  with the key you already use: no open ports, domain or HTTPS. The pairing code is made
+  for you on the server. In hosted mode nothing runs on your PC.
+- **Phones through the desktop:** in hosted mode, *Allow phones on this Wi-Fi* relays phones
+  to the hosted agent; each phone pairs with the server and gets its own key.
+- **QR codes that work with any camera:** pairing QRs are now web links that open a small
+  page on the agent, which hands the code to the app. The QR is drawn in the browser, so
+  no `segno` is needed. Terminal QRs are always dark-on-light, and the app's scanner also
+  reads inverted codes.
+- **Android:** the desktop's app icon; maths (KaTeX) and mermaid diagrams render like the
+  desktop, with tap to zoom; the Memory tab shows the knowledge graph (pan, zoom, tap an
+  entity); full answers in lessons; menus open on their chips; dark mode and the brand
+  coin fixed.
+- **Reach the desktop app from your phone:** Settings → Devices → **Allow phones
+  on this Wi-Fi** (a key-protected listener on port 8765) and **Share over the
+  internet** (cloudflared / ngrok). The phone app finds agents on your Wi-Fi by
+  itself, so a pairing QR no longer needs a typed address.
+- **Linked devices.** Each phone or computer gets its own revocable key through a
+  one-time pairing code with a QR: Settings → **Devices**, Telegram `/pair`, or
+  `namma devices pair`. Routines, watchers and reminders reach the phone's inbox.
+- **Test from source on your phone:** `namma serve --lan` and
+  `namma serve --tunnel cloudflared|ngrok` print a pairing QR. Remote callers
+  must pair first.
+- **The desktop app can use a hosted agent:** Tray → *Connect to a remote agent…*.
+- **Telegram is a full client.** It now has projects (`/projects`, `/project new`,
+  `/note`, `/add`), Learning Room lessons (`/learn`, `/modules`, `/continue`) with
+  tap-to-answer questions, `/persona`, `/memory`, `/remember`, `/routines`,
+  `/status`, `/pair` and `/export`. You also get button pickers, a live "working…"
+  status line, photos, and optional Allow/Deny approvals (`comms.approvals: ask`).
+  Signal, Discord, Slack, WhatsApp and the terminal get the same commands as
+  numbered lists. Guide: `docs/TELEGRAM.md`.
+- **Learning Room teachers.** Module chats are now locked to **Magister**, a
+  dedicated teacher, and the path chat to **Paedagogus**, a path guide. A behaviour
+  tree runs each lesson: it grades your answers itself, re-teaches what you got
+  wrong, gives hints instead of answers, and finishes a module only when you've
+  mastered it and say you're confident.
+- **Real questions in the chat**: choose one, choose many, true/false, number,
+  fill in the blank, put in order, short answer, explain in your words and write
+  code. Any of them can include a diagram or image. You also rate how sure you
+  are.
+- **Learner insights** on each topic: mastery per module and objective, accuracy
+  by question type, confidence vs. accuracy, reviews due (spaced repetition),
+  misconceptions, and a study shelf of flashcard decks and cheat sheets.
+- **Projects coding agent.** Project chats are locked to **Faber** (Build) or
+  **Mensor** (Plan, read-only), with a crew of sub-agents: Explorator, Censor,
+  Probator and Scriptor. Point a project at your code folder; Faber reads, edits
+  precisely, runs your tests and lint, and shows every change with a diff and
+  Revert. Commands: `/init`, `/review`, `/test`, `/diff`, `/undo`.
+- **Banners in normal chats** suggest the Learning Room when you're learning, and
+  Projects when you're building something.
+- **winget**: the manifest generator now targets the desktop installer
+  (`winget install SanthoshReddy352.NammaAgent` once the release is published).
+- **Desktop app** (`desktop/`, Electron 45): single instance, splash and error
+  pages, remembered window position, a custom title bar matched to the theme,
+  tray menu (show, new chat, start at login, keep running when closed, check
+  for updates, logs, quit), a global show/hide shortcut (Ctrl+Alt+N), and
+  locked-down renderer settings. Release builds turn off Electron's debugging
+  fuses.
+- **Installer and uninstaller** (`NammaAgentSetup-<version>.exe`, no admin
+  needed). The uninstaller asks whether to keep your chats, settings and keys;
+  Settings → About can uninstall everything in one step.
+- **In-app updates**: Update now downloads with progress in the banner and in
+  Settings → About, installs with the installer's progress window, and reopens
+  the app.
+- **Persona portraits** for all five Roman personas drawn the way the home-screen logo is (a coin with a
+  theme-tinted engraving), readable in every theme; the default persona uses
+  the logo itself.
+- **Personas for sub-agents**: `delegate_task` and `background_task` take a
+  `persona` (per task, too). Each persona lists what it is best for, so the main
+  agent can pick one. The Runs tab shows each sub-agent's persona, its brief,
+  the **complete system prompt** it ran under, every step, its result and its
+  transcript.
+- **Personas explained** in Settings → Persona: what a persona is, roles versus
+  personas, and how sub-agents use them; persona cards show strengths and tone.
+- **WhatsApp panel** (Settings → Messaging):
+  - *Link my phone*: the session opens at once (no gateway step first), shows the
+    QR with a refresh countdown, offers a pairing code instead, and walks
+    through every state (connecting, waiting, expired, pairing, linked,
+    reconnecting, unlinked, error) with the one action that fixes it. Send test
+    message, Unlink, and "who can chat with the assistant" (only you, by
+    default, through "Message yourself").
+  - *Business Cloud API*: Verify with Meta (shows the business number, or
+    Meta's error with a fix), a copyable webhook URL, a generated verify token,
+    an optional app secret, and Send test message (falls back to the
+    `hello_world` template outside the 24-hour window).
+- **Decision layer** (`core/reflexes.py`, `docs/DECISION_LAYER.md`): rules that
+  run at the end of a turn and show in the activity timeline as "Decision
+  layer: …".
+- **Setup planner** (`core/behavior_tree.py`, `core/setup_tree.py`): a behaviour
+  tree ticks before the model on every setup turn. It opens the secure key
+  field when a token is missing, adds a catalogue MCP server once its token is
+  saved (with the usual approval card), reads back whether it connected, and
+  answers "is it configured?" from the live status. The model gets a short note
+  and only the tools that step needs (web search stays for fixes and services
+  outside the catalogue). No extra model calls. In Agent mode it handles explicit
+  MCP setup requests the same way, without limiting the agent's tools.
+- **Any MCP server in setup**: catalogue names match even when spaced ("context 7"); optional keys
+  aren't asked for; servers outside the catalogue get hints from the official MCP Registry
+  (`mcp_registry_search`) and a fixed procedure; `mcp_add_server` accepts flat `name` + `url` or
+  `command` (the DeepWiki "name" error is gone); and every server the model adds has its real
+  connection status shown after the reply.
+- **Settings → Security: add, replace or delete any secret by name.**
+- **A wider MCP catalogue: 33 presets** (was 11), covering what Hermes Agent, Claude Code
+  and Codex users reach for: DeepWiki, Microsoft Learn, Cloudflare and AWS docs, Hugging
+  Face, Brave, Exa, Tavily, Firecrawl, Chrome DevTools, Sentry, Supabase, Stripe, Figma,
+  PostgreSQL, MongoDB, Airtable, Notion, knowledge-graph memory, MarkItDown, Kubernetes
+  and Terraform. Read-only modes where the server offers one.
+- **Diagrams: Code, Image and Zoom.** Hover a rendered diagram to copy its Mermaid source,
+  copy it as a PNG, or open it in the zoom/pan viewer (clicking the diagram does too).
+- **Sub-agent reports read like chat replies**: the Runs pane and the dock above the
+  message box render each report as Markdown (headings, tables, links) with a footer:
+  Copy, time to first token, tokens (and cached), duration, and the budget it ran under.
+  The collapsed card shows tool calls, rounds, tokens and time.
+- **Drafts stay with their chat**: unsent text in the message box comes back when you
+  return to a chat, and survives closing the app (a new chat's draft lasts until the app
+  is closed).
+- **Spelling in the desktop app**: right-click a misspelled word for suggestions and
+  "Add to dictionary", plus Undo/Redo/Cut/Copy/Paste/Select all and link actions.
+- A divider marks a persona switch mid-chat; the Personas tab explains what changes.
+- **Side panel grouped by prompt**: Runs, Plan, Files and Preview list each
+  prompt's sub-agents, plan and files under that prompt (newest first); click a
+  prompt to jump to it in the chat. The panel is **resizable** from its left
+  edge (drag, or arrow keys on the handle), and remembers its width.
+- **Providers**: one catalogue of 52 providers drives setup and Settings, with
+  OpenRouter sign-in (PKCE) and adapters for Amazon Bedrock, Google Vertex and
+  Azure OpenAI.
+- **Memory graph**: typed entities and relations with sources, a derived
+  schema and salience ranking, and a redesigned Memory page (graph, schema,
+  ranked lists, merge and rename).
+- **Chat**: inline Mermaid diagrams, charts and sandboxed visuals; regenerate,
+  edit, branch and delete; an in-chat model switch; a step inspector and plan
+  card; Stopping and Queued states; reconnects resume a running reply.
+- **Setup mode** for providers, models, MCP servers, Google, email and
+  messaging, with secure key fields, a paste guard and real verification.
+- **MCP**: an 11-preset catalogue (GitHub with toolsets and read-only mode),
+  import, URL install, detection, Streamable HTTP, and background connects with
+  live status.
+- **OS voices**: read aloud with the system's own voices and Windows dictation.
 - **Sub-agents that really run in parallel.** `delegate_task` takes a goal plus
   the context a sub-agent needs, or `tasks[]` to fan out (up to 3 at once). An
   "orchestrator" sub-agent may split its own work once more. Each result reports
   status, exit reason and whether it was cut short.
-- **Sub-agents panel** above the message bar: live status, current tool and a
-  Cancel button. Cancelling a sub-agent cancels the ones it started; Stop cancels
-  everything the turn started.
+- **Sub-agents panel**: live status, current tool and a Cancel button.
+  Cancelling a sub-agent cancels the ones it started; Stop cancels everything
+  the turn started.
 - Background tasks run on a bounded pool and post their report into the chat
   when they finish; new `cancel_background_task`.
 - `scripts/delegation_eval.py`: a 20-task delegation eval (`--mock` for an
   offline check of the harness; `--openai-model` and a hard `--max-tokens` cap
-  for live runs). First live run: 20/20 on gpt-4.1-mini, using 36K tokens.
+  for live runs).
 - **Tool search.** Past 40 enabled tools, each request sends only the core tools
   plus `tool_search` / `tool_describe` / `tool_call`; the model finds the rest on
-  demand (same approval rules). About 70% fewer tool-schema tokens per request.
+  demand (same approval rules).
 - **Toolset profiles** (General, Productivity, Code, Research, Minimal) and a
   tool-search mode switch in Settings → Toolsets.
 - **Usage log of every model call**, including background work (memory writer,
   compaction, titles, summaries, watcher checks, sub-agents), with the
   cache-read ratio in Settings → Status. Optional per-turn token budget
   (`conversation.turn_token_budget`).
-- **In-turn context budget**: past 60% of the model's context window, old tool
+- **In-turn context budget**: past 60 % of the model's context window, old tool
   outputs are cleared, then earlier history is summarized.
 - The assistant knows its own install, config and data paths, and `about_namma`
   reports the live setup (models, MCP servers, toolsets).
 
 ### Changed
+- The composer's model chip shows your real default model ("No model set up" when there is
+  none) instead of the built-in `big-pickle` placeholder.
+- On Android, the bar above the composer shows only the current prompt's sub-agents and plan,
+  as on the desktop.
+- Lessons stream live with the same chat UI as every other chat.
+- **Setup mode stays on setup.** "What can you do?" describes only setup work;
+  writing, research or coding requests get a one-line pointer to Agent mode; a
+  tool outside the current setup step is refused instead of run.
+- **The dock above the message box shows only the current prompt's** sub-agents
+  and plan. A new prompt starts clean; earlier ones stay in the side panel.
+- **Imperator delegates big work on its own**: three or more independent parts
+  that each need tool work go to parallel sub-agents (with a fitting persona),
+  told to use their tools and cite sources.
+- **The secure key field appears in Agent mode too.** When you ask to set up a
+  service whose token isn't stored (for example "configure the GitHub MCP
+  server"), the field opens even if the model only asks for the token in chat,
+  and a follow-up like "I can give you the token" gets it as well. Telegram and
+  other channels never get one.
+- **A finished plan stops spinning.** When a turn ends with only its last step
+  still marked in progress, that step is ticked; an unfinished step shows a
+  paused icon once nothing is running.
+- **After an update the app opens on the chat home.** The provider wizard now
+  appears only when no model is configured at all.
+- **Tray icon and app icon match**: the tray shows the same light tile and
+  statue as Start and the taskbar, with bolder lines at small sizes.
+- WhatsApp's *Link my phone* option answers only you by default (your own
+  "Message yourself" chat) instead of anyone when no number is set.
+- WhatsApp needs `neonize` 0.12.4 or newer (and `protobuf` 7.36 or newer).
 - The date now rides the latest message at day resolution, so the system prompt
   stays cache-friendly; OpenAI requests carry a per-chat `prompt_cache_key`.
 - API keys saved in Settings go to the secrets vault instead of `.env`.
@@ -51,6 +289,10 @@ based on [Keep a Changelog](https://keepachangelog.com/).
 - Leftover Cognee plugin fallbacks and the unused `memory_nudge_every` setting.
 
 ### Security
+- **WhatsApp Cloud API webhooks only obey your number** (`NAMMA_WHATSAPP_TO`).
+  Before, anyone who messaged the business number could drive the agent. With
+  `NAMMA_WHATSAPP_APP_SECRET` set, requests without Meta's valid
+  `X-Hub-Signature-256` are refused.
 - Auto mode no longer overrides an explicit "always decline" policy: scheduled
   routines, watchers and the `/v1` API keep declining destructive tools.
 - Remote-channel turns now get a trust-based approval policy. `owner` channels are
@@ -61,6 +303,70 @@ based on [Keep a Changelog](https://keepachangelog.com/).
   and never overwrites an existing file.
 
 ### Fixed
+- **Thinking and plan disappeared when you left a running chat** and came back, on the phone
+  (on-device or linked to a computer), and on the desktop after a reload or for a chat started
+  on another device. Reopening a running chat now shows its thinking, steps, plan and pending
+  approvals, and keeps updating live.
+- **The phone chat jumped while a diagram loaded.** A diagram's box now gets its height before
+  it's drawn and keeps it; the exact height is remembered for next time.
+- Diagrams stuck on mermaid's error "bomb" until the chat was reopened; a diagram that doesn't
+  parse is retried with its labels quoted and reported to the model (phone and desktop).
+- The Android memory graph's **Fit** button did nothing (the graph vanished).
+- Learning Room chats started on the phone showed up as normal chats on the desktop.
+- Groq's gpt-oss models failed on the second step of every tool turn ("property
+  'reasoning_content' is unsupported").
+- On-device agent: provider rate limits are waited out instead of failing the turn; requests
+  that are too large are retried with older tool results trimmed; a sub-agent that runs out of
+  steps still reports what it found.
+- Android tables: columns line up, rows are striped across the whole table, wide tables
+  wrap to fit the screen before scrolling, and maths in cells renders.
+- Settings → Model showed "no key" for a configured provider: the server now sends
+  `key_set` for provider connections. A new contract test checks every field the phone
+  app reads against the real server.
+- Stopping a reply, then editing or regenerating the prompt, no longer hides the
+  new reply's thinking steps, plan and sub-agents.
+- **A failed turn's error disappeared when you switched chats or reloaded**: it was only
+  shown live. Errors are now saved with the chat (as their own kind of turn that never
+  reaches the model), along with the prompt if the turn failed before saving it.
+- **A new chat's sent text came back in the next new chat**: the draft is now cleared the
+  moment you send.
+- **A new chat could vanish from Chats while its first reply was running.** It was listed
+  at once as "Untitled session", but a refresh 1.5 s later replaced the list with the
+  server's, which only knows chats whose first message is saved (that happens after the
+  prompt is prepared). The list now merges: a just-started chat stays listed until the
+  server has it, then takes its title.
+- **Some diagrams couldn't be zoomed or copied** (the viewer showed a broken image): a
+  label with a line break became HTML inside the SVG, which isn't valid as an image.
+  Diagrams now use plain SVG text labels and export through `XMLSerializer`.
+- **The image viewer's controls sat under the desktop window buttons**; they're now a
+  bar at the bottom centre.
+- **Switching chats flickered**: every message replayed its fade-in, diagrams re-rendered
+  from a placeholder, and images reloaded without their size. Now only new messages
+  animate, rendered diagrams are cached, and images keep their size.
+- **Caesar's and Seneca's sidebar coins were dark blobs**: their engravings are much
+  denser than the others, so every portrait is now brought to the same ink density, with
+  a lighter variant for small sizes.
+- **Parallel tool results were shown on the wrong steps.** When several searches or page
+  reads ran at once, the activity timeline and the sub-agent trail attached each result
+  to the newest running step of the same tool, so the order came out reversed (a Milvus
+  result under a Qdrant query). The model always received the right results; only the
+  record the user reads was wrong. Steps now match by call id.
+- **Sub-agent reports were cut at 6,000 characters**, leaving long research reports
+  without their last sections; the limit is now 20,000.
+- **Page reads skip site chrome**: `web_extract` reads a page's main content region, so
+  GitHub and docs pages no longer spend the budget on "Skip to content… You signed in…",
+  and each extract is labelled with its URL.
+- **Sub-agents with web tools follow an evidence rule**: cite the exact page behind each
+  claim, say what kind of source it is, write "not found" instead of substituting a
+  weaker source, and label estimates.
+- **The WhatsApp QR never appeared.** The bundled WhatsApp library (`neonize`
+  0.3.18) was rejected by WhatsApp as outdated (error 405) before any QR was
+  issued. The app now requires 0.12.4, and the panel warns about an old version.
+- **Desktop notifications from a development run turned into "Electron"** after
+  the first one. Electron 45 wrote its own `Electron.lnk` for the app's ID because
+  no shortcut carried its (random, per-run) toast activator. Each build now has a
+  fixed ID pair written onto its own shortcut, and a stray shortcut is removed.
+  Releases show "Namma Agent", development runs "Namma Agent (Dev)".
 - **Stop now actually stops a turn.**
   - An in-flight model call is abandoned within ~0.2 s and no more tokens reach the
     chat.

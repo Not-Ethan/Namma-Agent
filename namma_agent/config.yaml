@@ -27,6 +27,9 @@
 #   host: 127.0.0.1
 #   port: 8000
 #   auth_token: ""
+#   # Phase 8 — linked devices (Android app, other desktops); docs/REMOTE_ACCESS.md
+#   public_url: ""                 # e.g. https://agent.example.com — goes into pairing QRs
+#   require_key_for_remote: false  # true: every non-local caller needs a device key / the token
 
 # ── Assistant identity ─────────────────────────────────────────────
 # THE one place to rename the assistant. Set `name` to anything you like
@@ -225,6 +228,9 @@ learning:
                                   # the nudge thread rides scheduler.run_in_background)
 comms:
   inbound_enabled: true           # reply to Telegram messages (needs NAMMA_TELEGRAM_TOKEN + CHAT_ID; polling thread)
+  # Owner chats run risky tools without asking (auto). "ask" shows Allow / Deny
+  # buttons on Telegram before each one (docs/TELEGRAM.md).
+  # approvals: auto
   # Per-channel trust levels (Settings → Messaging): owner | trusted | untrusted.
   # An UNTRUSTED sender's turn runs with destructive tools stripped + declined,
   # the message wrapped in a data-not-instructions guard in the prompt, and its
@@ -293,7 +299,8 @@ conversation:
 delegation:
   concurrency: 3            # children of one delegate_task call running at once
   background_workers: 2     # background tasks running at once (more wait queued)
-  summary_chars: 6000       # a child's report is clipped (and flagged) past this
+  summary_chars: 20000      # a child's report is clipped (and flagged) past this; 6000 cut research reports short
+  max_steps: 0              # tool rounds per sub-agent; 0 = same as conversation.tool_loop_limit (25 when that's unlimited)
 
 # ── Voice ──────────────────────────────────────────────────────────
 # Voice is 100% browser-native (Web Speech API): the UI reads answers aloud and

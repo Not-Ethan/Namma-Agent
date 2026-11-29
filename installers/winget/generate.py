@@ -5,7 +5,8 @@ can only be produced after the GitHub release exists. This script does the
 whole job:
 
     python installers/winget/generate.py                 # current version.py, downloads the asset
-    python installers/winget/generate.py --version 2.3.0
+    python installers/winget/generate.py --version 2.4.0
+    python installers/winget/generate.py --target installer   # the older Python installer app
     python installers/winget/generate.py --exe path\\to\\NammaAgentInstaller-2.3.0.exe
 
 It writes the three-file manifest set (version / installer / locale, schema
@@ -64,6 +65,43 @@ ManifestType: installer
 ManifestVersion: 1.6.0
 """
 
+# Phase 14: the desktop app's NSIS setup (desktop/electron-builder.yml, per user,
+# no admin), published by the release workflow as NammaAgentSetup-<ver>.exe.
+# winget drives NSIS natively (`InstallerType: nullsoft` → /S), so no custom
+# switches are needed; it also owns the namma:// protocol.
+_INSTALLER_MANIFEST_DESKTOP = """\
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.1.6.0.schema.json
+PackageIdentifier: {pkg}
+PackageVersion: "{ver}"
+Platform:
+  - Windows.Desktop
+MinimumOSVersion: 10.0.17763.0
+InstallerType: nullsoft
+Scope: user
+InstallModes:
+  - interactive
+  - silent
+  - silentWithProgress
+UpgradeBehavior: install
+Protocols:
+  - namma
+Installers:
+  - Architecture: x64
+    InstallerUrl: https://github.com/{repo}/releases/download/v{ver}/NammaAgentSetup-{ver}.exe
+    InstallerSha256: {sha}
+AppsAndFeaturesEntries:
+  # electron-builder's NSIS uninstaller entry (productName in electron-builder.yml).
+  - DisplayName: Namma Agent
+ManifestType: installer
+ManifestVersion: 1.6.0
+"""
+
+#: --target → (asset name pattern, installer manifest template)
+TARGETS = {
+    "desktop": ("NammaAgentSetup-{ver}.exe", _INSTALLER_MANIFEST_DESKTOP),
+    "installer": ("NammaAgentInstaller-{ver}.exe", _INSTALLER_MANIFEST),
+}
+
 _LOCALE_MANIFEST = """\
 # yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.6.0.schema.json
 PackageIdentifier: {pkg}
@@ -76,14 +114,15 @@ PackageName: Namma Agent
 PackageUrl: https://github.com/{repo}
 License: MIT
 LicenseUrl: https://github.com/{repo}/blob/main/LICENSE
-ShortDescription: The trustworthy personal AI agent that measurably knows you — first-class on Windows.
+ShortDescription: A personal AI agent for your desktop — it acts with tools, tutors you in a Learning Room and codes in your projects.
 Description: >-
   Namma Agent is a self-hosted personal AI agent. Any cloud brain (Anthropic,
   OpenAI, Google, or any OpenAI-compatible endpoint), ~90 native tools, an
   in-process memory engine with a published recall benchmark, event-driven
   watchers, and a layered trust model (per-channel sender trust, injection
   screening, sandboxed shell, secrets vault) that is on by default and visible
-  in the UI.
+  in the UI. Locked rooms add a dedicated tutor (questions, visuals, mastery
+  tracking) and a coding agent that works in your project folder.
 Moniker: namma-agent
 Tags:
   - ai
@@ -111,14 +150,18 @@ def sha256_of(path: Path) -> str:
     return h.hexdigest().upper()
 
 
-def main() -> int:
+def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--version", default=None, help="release version (default: namma_agent/version.py)")
     ap.add_argument("--exe", default=None, help="local installer exe (skips the download)")
-    args = ap.parse_args()
+    ap.add_argument("--target", choices=sorted(TARGETS), default="desktop",
+                    help="desktop = the NSIS desktop setup (default, 2.4.0+); "
+                         "installer = the older Python installer app")
+    args = ap.parse_args(argv)
 
     ver = args.version or current_version()
-    asset = f"NammaAgentInstaller-{ver}.exe"
+    asset_pattern, installer_template = TARGETS[args.target]
+    asset = asset_pattern.format(ver=ver)
     if args.exe:
         exe = Path(args.exe)
     else:
@@ -140,7 +183,7 @@ def main() -> int:
     out.mkdir(parents=True, exist_ok=True)
     ctx = {"pkg": PKG_ID, "ver": ver, "sha": sha, "repo": REPO}
     (out / f"{PKG_ID}.yaml").write_text(_VERSION_MANIFEST.format(**ctx), encoding="utf-8")
-    (out / f"{PKG_ID}.installer.yaml").write_text(_INSTALLER_MANIFEST.format(**ctx), encoding="utf-8")
+    (out / f"{PKG_ID}.installer.yaml").write_text(installer_template.format(**ctx), encoding="utf-8")
     (out / f"{PKG_ID}.locale.en-US.yaml").write_text(_LOCALE_MANIFEST.format(**ctx), encoding="utf-8")
     print(f"wrote manifest set -> {out}")  # ASCII — cp1252 consoles choke on arrows
     print("next: winget validate", out)

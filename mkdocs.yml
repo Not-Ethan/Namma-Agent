@@ -54,6 +54,8 @@ nav:
   - Setup:
       - Install: INSTALL.md
       - Messaging channels: COMMS.md
+      - Telegram guide: TELEGRAM.md
+      - Phone, desktop & hosted access: REMOTE_ACCESS.md
   - Self-hosting:
       - Overview: DEPLOY.md
       - "Oracle free tier ($0)": DEPLOY_ORACLE.md
@@ -61,6 +63,9 @@ nav:
       - Gateways on a server: GATEWAYS.md
   - Guides:
       - Architecture: ARCHITECTURE.md
+      - Decision layer: DECISION_LAYER.md
+      - Learning Room (Magister): LEARNING_ROOM.md
+      - Projects (Faber, coding agent): PROJECTS_AGENT.md
       - Skills: SKILLS.md
       - Extending: EXTENDING.md
       - Plugins (MCP): PLUGINS.md

@@ -1,0 +1,100 @@
+package com.namma.agent.ui.chat
+
+import android.Manifest
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Bundle
+import android.speech.RecognitionListener
+import android.speech.RecognizerIntent
+import android.speech.SpeechRecognizer
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.LocalContext
+import androidx.core.content.ContextCompat
+import java.util.Locale
+
+/**
+ * On-device speech-to-text with Android's own recogniser (Google's speech
+ * services on most phones — free, no API key, works offline where the language
+ * pack is installed). Partial results stream into the composer as you speak.
+ */
+class SpeechInput(private val context: Context) {
+    var listening by mutableStateOf(false)
+        private set
+    var level by mutableFloatStateOf(0f)          // 0..1 microphone level, for the pulse
+        private set
+    var error by mutableStateOf<String?>(null)
+
+    private var recognizer: SpeechRecognizer? = null
+
+    val available: Boolean get() = SpeechRecognizer.isRecognitionAvailable(context)
+
+    fun hasPermission(): Boolean =
+        ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+
+    /** Start listening. [onText] receives the live transcript (partial, then final). */
+    fun start(onText: (text: String, final: Boolean) -> Unit) {
+        if (listening) return
+        error = null
+        val r = recognizer ?: SpeechRecognizer.createSpeechRecognizer(context).also { recognizer = it }
+        r.setRecognitionListener(object : RecognitionListener {
+            override fun onReadyForSpeech(params: Bundle?) { listening = true }
+            override fun onBeginningOfSpeech() {}
+            override fun onRmsChanged(rmsdB: Float) { level = ((rmsdB + 2f) / 12f).coerceIn(0f, 1f) }
+            override fun onBufferReceived(buffer: ByteArray?) {}
+            override fun onEndOfSpeech() { level = 0f }
+            override fun onError(code: Int) {
+                listening = false; level = 0f
+                error = when (code) {
+                    SpeechRecognizer.ERROR_NO_MATCH, SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> "Didn't catch that — tap the mic and try again."
+                    SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> "Allow microphone access to dictate."
+                    SpeechRecognizer.ERROR_NETWORK, SpeechRecognizer.ERROR_NETWORK_TIMEOUT -> "Speech recognition needs a connection (or an offline language pack)."
+                    SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> "The recogniser is busy — try again in a moment."
+                    else -> "Voice input stopped (error $code)."
+                }
+            }
+            override fun onResults(results: Bundle?) {
+                listening = false; level = 0f
+                results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()?.let { onText(it, true) }
+            }
+            override fun onPartialResults(partial: Bundle?) {
+                partial?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()
+                    ?.takeIf { it.isNotBlank() }?.let { onText(it, false) }
+            }
+            override fun onEvent(eventType: Int, params: Bundle?) {}
+        })
+        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
+            .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+            .putExtra(RecognizerIntent.EXTRA_LANGUAGE, Locale.getDefault().toLanguageTag())
+            .putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+            .putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1800L)
+        listening = true
+        r.startListening(intent)
+    }
+
+    fun stop() {
+        recognizer?.stopListening()
+        listening = false
+        level = 0f
+    }
+
+    fun release() {
+        recognizer?.destroy()
+        recognizer = null
+        listening = false
+    }
+}
+
+@Composable
+fun rememberSpeechInput(): SpeechInput {
+    val ctx = LocalContext.current
+    val s = remember { SpeechInput(ctx) }
+    DisposableEffect(Unit) { onDispose { s.release() } }
+    return s
+}

@@ -397,6 +397,58 @@ class TelegramChannel:
         except Exception as exc:  # noqa: BLE001
             logger.warning("[telegram] plain send error: %s", exc)
 
+    # -- interactive messages (Phase 8) ------------------------------------
+
+    def post_sync(self, method: str, body: dict) -> dict:
+        """A Bot API call that never raises (status edits, button acks)."""
+        if not self.available:
+            return {}
+        try:
+            return self._post(method, body)
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("[telegram] %s failed: %s", method, exc)
+            return {}
+
+    def send_menu(self, text: str, markup: dict) -> bool:
+        """A message with an inline keyboard (pickers, question options). Sent
+        as formatted HTML with a plain-text fallback, like every message."""
+        if not self.available or not text:
+            return False
+        threading.Thread(target=self._send_menu_sync, args=(text, markup), daemon=True).start()
+        return True
+
+    def _send_menu_sync(self, text: str, markup: dict) -> None:
+        chunks = _chunk(text)
+        for c in chunks[:-1]:
+            self._deliver(c)
+        last = chunks[-1]
+        base = {"chat_id": self._chat_id, "reply_markup": markup}
+        res = self.post_sync("sendMessage", {**base, "text": _markdown_to_telegram_html(last),
+                                             "parse_mode": "HTML"})
+        if not res.get("ok"):
+            self.post_sync("sendMessage", {**base, "text": _telegram_plain(last)})
+
+    def send_menu_html(self, html: str, markup: dict) -> None:
+        """Pre-formatted HTML + keyboard, sent synchronously (approval prompts)."""
+        self.post_sync("sendMessage", {"chat_id": self._chat_id, "text": html,
+                                       "parse_mode": "HTML", "reply_markup": markup})
+
+    def send_bytes(self, method: str, field: str, filename: str, data: bytes,
+                   caption: str = "") -> bool:
+        """Upload in-memory bytes (a QR image, a chat export)."""
+        if not self.available or not data:
+            return False
+        fields: dict = {"chat_id": self._chat_id}
+        if caption.strip():
+            fields["caption"] = caption.strip()[:1024]
+        mime = mimetypes.guess_type(filename)[0] or "application/octet-stream"
+        try:
+            res = self._post_multipart(method, fields, {field: (filename, data, mime)})
+            return bool(res.get("ok"))
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("[telegram] %s failed: %s", method, exc)
+            return False
+
     # -- outbound media (photos / documents) -------------------------------
 
     def send_photo(self, src, caption: str = "", reply_to: Optional[int] = None) -> bool:
@@ -502,32 +554,70 @@ class TelegramChannel:
 
 
 _HELP = (
-    "{name} commands:\n"
-    "• plain text — I handle it (agent mode by default)\n"
-    "• 🎤 voice message — I'll transcribe and answer it\n"
-    "• !<cmd> — run a shell command, e.g. !df -h\n"
-    "• /mode chat|agent — switch mode\n"
-    "• /model — switch the AI model (pick by number)\n"
-    "• /new — start a fresh conversation\n"
-    "• /clear — wipe my memory\n"
-    "• send a document — I'll read it\n"
-    "• /help — this message"
+    "{name} — what I can do here\n"
+    "\n"
+    "💬 Chat\n"
+    "• just type — I handle it (agent mode by default)\n"
+    "• 🎤 voice notes, 📄 documents and 📷 photos work too\n"
+    "• /new fresh chat · /chats resume one · /export send this chat as a file\n"
+    "• /mode chat|agent · /model switch the AI model\n"
+    "\n"
+    "📁 Projects\n"
+    "• /projects pick one · /project new <name> · /note <fact>\n"
+    "• send a document with the caption /add to file it in the open project\n"
+    "\n"
+    "🎓 Learning Room\n"
+    "• /learn pick a topic · /learn <topic> [curious|solid|deep|expert]\n"
+    "• /modules · /continue — tap an option to answer questions\n"
+    "\n"
+    "🧠 You & me\n"
+    "• /persona change my personality · /memory <query> · /remember <fact>\n"
+    "• /routines run one now · /status · /where · /home leave a project/lesson\n"
+    "\n"
+    "📱 Devices\n"
+    "• /pair link the phone app or another computer · /devices\n"
+    "\n"
+    "• !<cmd> runs a shell command, e.g. !df -h · /clear wipes my memory"
 )
 
 # Registered with Telegram so the in-app "/" button shows a command menu w/ tooltips.
 _BOT_COMMANDS = [
-    {"command": "help", "description": "Show what I can do"},
+    {"command": "help", "description": "Everything I can do"},
     {"command": "new", "description": "Start a fresh conversation"},
+    {"command": "chats", "description": "Resume a recent chat"},
+    {"command": "projects", "description": "Work inside a project"},
+    {"command": "learn", "description": "Learning Room — pick or start a topic"},
+    {"command": "continue", "description": "Continue your current lesson"},
+    {"command": "modules", "description": "Modules of the current topic"},
+    {"command": "persona", "description": "Change my personality"},
+    {"command": "model", "description": "Switch the AI model"},
     {"command": "mode", "description": "Switch mode — /mode chat or /mode agent"},
-    {"command": "model", "description": "Switch the AI model (pick by number)"},
+    {"command": "memory", "description": "Search what I remember"},
+    {"command": "remember", "description": "Save a fact about you"},
+    {"command": "routines", "description": "Run one of your routines now"},
+    {"command": "status", "description": "Model, persona, usage, devices"},
+    {"command": "where", "description": "Which chat/project/lesson you're in"},
+    {"command": "home", "description": "Leave a project or lesson"},
+    {"command": "pair", "description": "Link the phone app or another computer"},
+    {"command": "export", "description": "Send this chat as a file"},
     {"command": "clear", "description": "Wipe my memory"},
 ]
+
+_TOOL_LABELS = {
+    "web_search": "Searching the web", "fetch_url": "Reading a page", "read_document": "Reading the document",
+    "run_shell": "Running a command", "render_diagram": "Drawing a diagram", "recall_facts": "Checking my memory",
+    "memory_search": "Checking my memory", "ask_question": "Preparing a question", "code_edit": "Editing code",
+    "code_read": "Reading code", "code_bash": "Running a command", "delegate_task": "Handing off to a helper",
+}
+
+
+def _tool_label(tool: str) -> str:
+    return _TOOL_LABELS.get(tool) or ("Using " + tool.replace("_", " "))
 
 
 class _TypingStatus:
     """The standard Telegram '<name> is typing…' indicator at the top of the chat,
-    kept alive on a daemon heartbeat while a turn runs (the action expires after ~5s).
-    No in-chat placeholder, no streaming — just the subtle top status."""
+    kept alive on a daemon heartbeat while a turn runs (the action expires after ~5s)."""
 
     def __init__(self, channel: "TelegramChannel"):
         self._ch = channel
@@ -547,11 +637,28 @@ class _TypingStatus:
         self._stop.set()
 
 
+def _keyboard(buttons: list[tuple[str, str]], per_row: int = 1) -> dict:
+    """Inline keyboard markup from (label, callback-data) pairs."""
+    rows, row = [], []
+    for label, data in buttons:
+        row.append({"text": label[:60], "callback_data": data[:64]})
+        if len(row) >= per_row:
+            rows.append(row)
+            row = []
+    if row:
+        rows.append(row)
+    return {"inline_keyboard": rows}
+
+
 class TelegramInbound(InboundBridge):
-    """Long-poll the bot and route messages (text, voice, /commands, !shell, documents).
+    """Long-poll the bot and route messages (text, voice, photos, documents,
+    /commands, button taps).
 
     The shared session/command/picker/askpass/turn logic lives in
-    :class:`InboundBridge`; this subclass supplies the Telegram transport.
+    :class:`InboundBridge`; this subclass supplies the Telegram transport and
+    its upgrades: inline-keyboard pickers, tap-to-answer question cards, a live
+    status line while tools run, in-chat approval buttons, QR pairing and
+    file export.
     """
 
     _POLL_TIMEOUT = 20
@@ -562,6 +669,9 @@ class TelegramInbound(InboundBridge):
         super().__init__(on_message, get_models)
         self._channel = channel
         self._offset = 0
+        self._status_id: Optional[int] = None           # the live "working…" message
+        self._approvals: dict[str, dict] = {}            # id -> {event, approved}
+        self._approval_seq = 0
 
     @property
     def available(self) -> bool:
@@ -588,6 +698,78 @@ class TelegramInbound(InboundBridge):
 
     def _scrub(self, ref) -> None:
         self._delete_message(ref)
+
+    def _say_menu(self, text: str, buttons: list[tuple[str, str]]) -> None:
+        markup = _keyboard(buttons + [("✖ Cancel", "pick:0")], per_row=1 if len(buttons) <= 8 else 2)
+        self._channel.send_menu(text, markup)
+
+    def _send_question(self, q: dict) -> None:
+        from namma_agent.comms.rich import LETTERS, question_options, question_text, visual_url
+        url = visual_url(q)
+        if url.startswith("/api/media/"):
+            self._channel.send_media(url)
+        opts = question_options(q)
+        if q.get("qtype") in ("single", "true_false") and opts:
+            buttons = [(f"{LETTERS[i]}. {o}"[:60], f"qa:{i}") for i, o in enumerate(opts[:10])]
+            self._channel.send_menu(question_text(q, with_hint=False) + "\n\nTap your answer, or type it.",
+                                    _keyboard(buttons, per_row=1 if max(len(o) for o in opts) > 18 else 2))
+        else:
+            self._channel.send(question_text(q))
+
+    def _send_replies(self, options: list[str]) -> None:
+        self._channel.send_menu("Quick reply:", _keyboard([(o, f"rp:{i}") for i, o in enumerate(options)],
+                                                           per_row=2 if len(options) > 1 else 1))
+
+    def _send_pairing(self, p: dict) -> None:
+        from namma_agent.core.devices import qr_png_bytes
+        text = self._pairing_text(p)
+        target = p.get("qr_link") or p.get("link")
+        png = qr_png_bytes(target) if target else b""
+        if png and self._channel.send_bytes("sendPhoto", "photo", "pair.png", png, caption=_telegram_plain(text)):
+            return
+        self._channel.send(text)
+
+    def _send_file(self, name: str, data: bytes, caption: str = "") -> bool:
+        return self._channel.send_bytes("sendDocument", "document", name, data, caption=caption)
+
+    # -- live status + approvals (per turn) ----------------------------------
+
+    def _activity(self, event: str, payload: dict) -> None:
+        """One status message, edited in place as tools run; removed at the end."""
+        if event != "tool_started":
+            return
+        text = f"⚙️ {_tool_label(str(payload.get('tool') or ''))}…"
+        if self._status_id is None:
+            res = self._channel.post_sync("sendMessage", {"chat_id": self._channel._chat_id, "text": text,
+                                                          "disable_notification": True})
+            self._status_id = (res.get("result") or {}).get("message_id")
+        else:
+            self._channel.post_sync("editMessageText", {"chat_id": self._channel._chat_id,
+                                                        "message_id": self._status_id, "text": text})
+
+    def _turn_finished(self) -> None:
+        if self._status_id is not None:
+            self._delete_message(self._status_id)
+            self._status_id = None
+
+    def _approve(self, tool: str, args: dict) -> bool:
+        """Ask the owner in-chat before a destructive tool runs (comms.approvals: ask)."""
+        self._approval_seq += 1
+        aid = str(self._approval_seq)
+        entry = {"event": threading.Event(), "approved": False}
+        self._approvals[aid] = entry
+        detail = ""
+        if isinstance(args, dict) and args:
+            first = next(iter(args.values()))
+            detail = f"\n<code>{_html_escape(str(first)[:300])}</code>"
+        self._channel.send_menu_html(
+            f"🛡 Allow <b>{_html_escape(tool.replace('_', ' '))}</b>?{detail}",
+            _keyboard([("✅ Allow", f"ap:{aid}:1"), ("✖ Deny", f"ap:{aid}:0")], per_row=2))
+        got = entry["event"].wait(timeout=180)
+        self._approvals.pop(aid, None)
+        return bool(got and entry["approved"])
+
+    # -- lifecycle -----------------------------------------------------------
 
     def start(self) -> None:
         if not self._channel.available or self._thread is not None:
@@ -664,12 +846,20 @@ class TelegramInbound(InboundBridge):
             self._offset = updates[-1]["update_id"] + 1
         return updates
 
+    def _bg(self, fn, *args) -> None:
+        threading.Thread(target=fn, args=args, daemon=True).start()
+
     def _dispatch(self, update: dict) -> None:
+        cb = update.get("callback_query")
+        if cb:
+            self._dispatch_callback(cb)
+            return
         message = update.get("message") or {}
         if str(message.get("chat", {}).get("id", "")) != self._channel._chat_id:
             return  # only the authorized chat
         msg_id = message.get("message_id")
         document = message.get("document")
+        photos = message.get("photo") or []
         voice = message.get("voice") or message.get("audio")  # voice note or audio file
         caption = (message.get("caption") or "").strip()
         text = (message.get("text") or "").strip()
@@ -678,12 +868,13 @@ class TelegramInbound(InboundBridge):
             self._capture_password(text, msg_id)
             return
         if voice:
-            threading.Thread(target=self._process_voice, args=(voice, caption, msg_id),
-                             daemon=True).start()
+            self._bg(self._process_voice, voice, caption, msg_id)
+            return
+        if photos:
+            self._bg(self._process_photo, photos[-1], caption, msg_id)   # largest size
             return
         if document:
-            threading.Thread(target=self._process_document, args=(document, caption, msg_id),
-                             daemon=True).start()
+            self._bg(self._process_document, document, caption, msg_id)
             return
         if not text:
             return
@@ -691,9 +882,46 @@ class TelegramInbound(InboundBridge):
         if self._pending_models is not None and not text.startswith("/"):
             self._handle_model_selection(text)
             return
-        if self._handle_command(text):
+        # Everything else may run a turn — keep the poll loop free.
+        self._bg(self.handle_text, text, msg_id)
+
+    def _dispatch_callback(self, cb: dict) -> None:
+        """A tapped inline button."""
+        msg = cb.get("message") or {}
+        chat = str((msg.get("chat") or {}).get("id", ""))
+        if chat != self._channel._chat_id:
             return
-        threading.Thread(target=self._process, args=(text, msg_id), daemon=True).start()
+        data = str(cb.get("data") or "")
+        self._channel.post_sync("answerCallbackQuery", {"callback_query_id": cb.get("id")})
+        # Drop the keyboard so a choice can't be tapped twice.
+        if msg.get("message_id") and not data.startswith("ap:"):
+            self._channel.post_sync("editMessageReplyMarkup", {"chat_id": self._channel._chat_id,
+                                                               "message_id": msg["message_id"],
+                                                               "reply_markup": {"inline_keyboard": []}})
+        kind, _, rest = data.partition(":")
+        if kind == "pick":
+            if self._pending_models is not None:
+                self._handle_model_selection(rest)
+            elif self._picker is not None:
+                self._bg(self._handle_pick, rest)
+        elif kind == "qa" and rest.isdigit():
+            self._bg(self.answer_option, int(rest))
+        elif kind == "rp" and rest.isdigit():
+            idx = int(rest)
+            if idx < len(self._quick_replies):
+                self._bg(self.handle_text, self._quick_replies[idx], None)
+        elif kind == "ap":
+            aid, _, yes = rest.partition(":")
+            entry = self._approvals.get(aid)
+            if entry is not None:
+                entry["approved"] = yes == "1"
+                entry["event"].set()
+                if msg.get("message_id"):
+                    self._channel.post_sync("editMessageText", {
+                        "chat_id": self._channel._chat_id, "message_id": msg["message_id"],
+                        "text": ("✅ Allowed" if yes == "1" else "✖ Denied")})
+        elif kind == "cmd":
+            self._bg(self.handle_text, rest, None)
 
     def _delete_message(self, message_id) -> None:
         if not message_id:
@@ -716,12 +944,9 @@ class TelegramInbound(InboundBridge):
         finally:
             if status is not None:
                 status.stop()
-        if reply_to:
-            self._send_reply(reply, reply_to)
-        else:
-            self._channel.send(reply)
+        self._deliver(reply, reply_to)
 
-    # -- voice / documents -------------------------------------------------
+    # -- voice / photos / documents ----------------------------------------
 
     def _process_voice(self, voice: dict, caption: str, reply_to: Optional[int] = None) -> None:
         from namma_agent.comms.transcribe import transcribe_audio
@@ -740,7 +965,17 @@ class TelegramInbound(InboundBridge):
                 reply_to=reply_to)
             return
         prompt = f"{caption}\n{text}".strip() if caption else text
-        self._reply_turn(prompt, reply_to)
+        self._reply_turn(self._answer_text(prompt), reply_to)
+
+    def _process_photo(self, photo: dict, caption: str, reply_to: Optional[int] = None) -> None:
+        try:
+            path = self._download({**photo, "file_name": f"photo_{photo.get('file_unique_id', 'tg')}.jpg"})
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("[telegram] photo download failed: %s", exc)
+            self._channel.send("Couldn't download that photo.", reply_to=reply_to)
+            return
+        ask = caption or "Describe this image and tell me anything notable."
+        self._reply_turn(f"The user sent a photo saved at {path}. Look at it, then: {ask}", reply_to)
 
     def _process_document(self, document: dict, caption: str, reply_to: Optional[int] = None) -> None:
         try:
@@ -749,6 +984,18 @@ class TelegramInbound(InboundBridge):
             logger.warning("[telegram] document download failed: %s", exc)
             self._channel.send("Couldn't download that file.", reply_to=reply_to)
             return
+        if (self._context.get("kind") == "project" and self.actions is not None
+                and caption.lower().startswith("/add")):
+            # "/add" as the caption files it into the open project's knowledge base.
+            try:
+                from namma_agent.core import docindex
+                doc = docindex.ingest_document(self.actions.db, self._context["id"], path,
+                                               os.path.basename(path))
+                self._channel.send(f"📎 Added {doc.get('name') or os.path.basename(path)} to project "
+                                   f"“{self._context['label']}”.", reply_to=reply_to)
+                return
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("[telegram] project ingest failed: %s", exc)
         ask = caption or "Read this document and give me a short summary."
         self._reply_turn(f"The user sent a document saved at {path}. "
                          f"Use read_document on it, then: {ask}", reply_to)
@@ -758,11 +1005,11 @@ class TelegramInbound(InboundBridge):
         info = self._channel._post("getFile", {"file_id": file_id})
         file_path = info["result"]["file_path"]
         url = f"https://api.telegram.org/file/bot{self._channel._token}/{file_path}"
-        dest_dir = os.path.join("data", "uploads")
+        dest_dir = os.path.join(str(_data_dir()), "uploads")
         os.makedirs(dest_dir, exist_ok=True)
-        name = document.get("file_name") or os.path.basename(file_path)
+        name = os.path.basename(document.get("file_name") or os.path.basename(file_path)) or "file"
         dest = os.path.join(dest_dir, name)
-        with urllib.request.urlopen(url, timeout=30) as resp:  # noqa: S310
+        with urllib.request.urlopen(url, timeout=60) as resp:  # noqa: S310
             with open(dest, "wb") as fh:
                 fh.write(resp.read())
         return os.path.abspath(dest)

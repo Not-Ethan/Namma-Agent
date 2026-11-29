@@ -31,6 +31,23 @@ def todos_for(session_id: str) -> list:
         return list(_TODOS.get(session_id or "", []))
 
 
+def finish_turn_plan(session_id: str, exit_reason: str) -> list | None:
+    """End-of-turn plan reflex (core/reflexes.finish_plan): when a turn ends
+    normally with only its running step left, tick it and push the update to
+    the UI. Returns the new list, or None when nothing changed."""
+    from namma_agent.core.interactive import emit_event
+    from namma_agent.core.reflexes import finish_plan
+
+    sid = session_id or ""
+    with _LOCK:
+        new = finish_plan(list(_TODOS.get(sid, [])), exit_reason)
+        if new is None:
+            return None
+        _TODOS[sid] = new
+    emit_event("todo_updated", {"session_id": sid or None, "todos": new})
+    return new
+
+
 def _clean_status(value) -> str:
     s = str(value or "").strip().lower().replace("-", "_").replace(" ", "_")
     if s in ("complete", "completed", "finished"):

@@ -171,6 +171,16 @@ class OpenAICompatProvider(Provider):
         return out
 
     @staticmethod
+    def _strip_reasoning_echo(wire_messages: list[dict]) -> bool:
+        """Remove ``reasoning_content`` from wire assistant messages; True if any was set."""
+        found = False
+        for w in wire_messages:
+            if w.get("role") == "assistant" and "reasoning_content" in w:
+                w.pop("reasoning_content", None)
+                found = True
+        return found
+
+    @staticmethod
     def _to_wire_tools(tools: Optional[list[dict]]) -> Optional[list[dict]]:
         if not tools:
             return None
@@ -256,6 +266,8 @@ class OpenAICompatProvider(Provider):
     ) -> LLMResponse:
         client = self._client()
         wire_messages = self._to_wire_messages(messages)
+        if getattr(self, "_no_reasoning_echo", False):
+            self._strip_reasoning_echo(wire_messages)
         wire_tools = self._to_wire_tools(tools)
 
         body: dict = {
@@ -323,6 +335,17 @@ class OpenAICompatProvider(Provider):
                 ):
                     body["reasoning_effort"] = "none"
                     adapted = True
+
+                # Some reasoning hosts (Groq's gpt-oss) stream reasoning but reject it
+                # echoed back on assistant history ("property 'reasoning_content' is
+                # unsupported"). Drop it now and for the rest of this provider's life.
+                if "reasoning_content" in err_str and (
+                    "unsupported" in err_str or "support" in err_str
+                    or "unknown" in err_str or "extra" in err_str
+                ):
+                    if self._strip_reasoning_echo(body["messages"]):
+                        self._no_reasoning_echo = True
+                        adapted = True
 
                 if "prompt_cache_key" in err_str and "prompt_cache_key" in body:
                     body.pop("prompt_cache_key", None)

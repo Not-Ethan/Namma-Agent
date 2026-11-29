@@ -4,7 +4,7 @@
 > and technical decisions. It replaced `Namma_Agent_Port.md` (Hermes parity) and
 > `STAND_OUT.md` (stand-out plan) on 2026-11-25. Both live on in git history.
 >
-> **Last updated:** 2026-11-26 · **Version:** 2.3.2 · **Tests:** see §1
+> **Last updated:** 2026-11-29 · **Version:** 2.4.0 · **Tests:** see §1
 
 ## How to use this file (rules)
 
@@ -32,10 +32,12 @@
 
 | | |
 |---|---|
-| Version | 2.3.2 (`namma_agent/version.py`) |
-| Test suite | **1,604 passed, 3 skipped** (2026-11-26, Phase 9 complete: W1-W4 + Phase 10; desktop shell 9 passed; 1,583 at the integration; 1,440 after W1 slice 6; 1,439 after slice 5; 1,437 after slice 4; 1,424 after slice 1; 1,420 after Phase 5/6; 1,312 after Phase 3) |
-| Web UI tests | **118 passed** — `cd namma_agent/webui && npm test` (Vitest + React Testing Library; 106 at the Phase 9 integration; 84 after W1 slice 6; 63 after W1 slice 5; 51 after slice 4; 38 after slice 3; 34 after slice 2; 29 after slice 1) |
+| Version | 2.4.0 (`namma_agent/version.py`; `desktop/package.json` matches) |
+| Test suite | **1,848 passed, 3 skipped** (2026-11-29, Phase 8 round 7; 1,847 after round 6; 1,844 after round 5; 1,843 after round 4: on-device agent, sub-agents on Android, real default model, hosted reconnect; 1,838 after round 3: hosted-agent mode, QR web links, mobile contract test; 1,805 after the Android restyle; 1,801 after Phase 8 gateway + Telegram revamp; 1,777 after Phase 12 round 5; 1,759 after the doubt desk; 1,753 after Phase 12 round 4; 1,747 after round 3; 1,742 after round 2; 1,735 after Phases 12–14 + BUG-20; 1,686 after Phase 11 round 4 + turn errors; 1,682 after round 3; desktop shell 13 passed; 1,669 after round 2; 1,646 after round 1; desktop shell 11 passed; 1,604 at Phase 9 complete: W1-W4 + Phase 10; desktop shell 9 passed; 1,583 at the integration; 1,440 after W1 slice 6; 1,439 after slice 5; 1,437 after slice 4; 1,424 after slice 1; 1,420 after Phase 5/6; 1,312 after Phase 3) |
+| Web UI tests | **181 passed** — `cd namma_agent/webui && npm test` (Vitest + React Testing Library; 179 after Phase 8 round 6; 177 after Phase 8 round 5; 169 after the Android restyle; 168 after Phase 8; 165 before Phase 8; 143 before Phases 12–13; 118 at Phase 9 complete; 106 at the Phase 9 integration; 84 after W1 slice 6; 63 after W1 slice 5; 51 after slice 4; 38 after slice 3; 34 after slice 2; 29 after slice 1) |
 | Run | `python -m namma_agent --server` → http://127.0.0.1:8000 (desktop: `python -m namma_agent`) |
+| Android | `cd mobile/android && ./gradlew assembleDebug testDebugUnitTest` (JAVA_HOME = Android Studio's JBR; JDK 26's jlink breaks the build) · **58 unit/screen tests** (+1 opt-in live) · desktop shell **29 passed** |
+| Phone testing | `python -m namma_agent serve --lan` or `--tunnel cloudflared` → scan the printed QR in the app |
 | Test | `.venv/Scripts/python.exe -m pytest namma_agent/tests -q` (no API key needed) |
 | Lint | `.venv/Scripts/python.exe -m ruff check namma_agent` |
 | Graph | `graphify update .` → `graphify-out/` (gitignored; regenerate locally) |
@@ -912,14 +914,430 @@ Kept for reference: the acceptance criteria below carry over to Phase 9 W3.
   - A second launch focuses the existing window (done in Phase 1).
   - Uninstall leaves no registry or shortcut residue.
 
-### Phase 8 — Multi-device access — `[!]` needs owner decision
-- [!] Write a design ADR before any code, covering:
-  - access keys registered per profile in the DB through a shell script
-  - native, web, mobile (PWA) and Telegram as clients of one instance
-  - local-first by default, with a shared DB only when hosted
-  - WhatsApp-style linked-device session sync
+### Phase 8 — Multi-device access: gateway, Android app, Telegram revamp — `[~]` 2026-11-28
+Owner request, 2026-11-28: a native Android app with every feature, usable with a
+hosted agent (Oracle free tier) or the desktop; a revamped Telegram channel that
+can use Projects and the Learning Room; the desktop as a client of a hosted
+agent; phone testing against an agent run from source (LAN / tunnels). A phone
+or hosted agent is never required for the desktop or web app.
 
-  Implementation is gated on owner sign-off.
+**Gateway (server)**
+- [x] Linked devices with their own revocable keys, WhatsApp-style:
+  `core/devices.py` (`DeviceStore`: devices, hashed `nmd_` keys, single-use 10-minute
+  pairing codes in SQLite so CLI and server share them, per-address rate limit, app inbox).
+- [x] One auth decision for HTTP and `/ws`: `server/gateway_api.authorize`. Master token
+  or device key; local callers pass without a token; remote callers need a key once any
+  device was ever linked (revoking the last one never re-opens the server), always when
+  `server.require_key_for_remote` / `NAMMA_REMOTE_REQUIRES_KEY` is set. Proxied requests
+  (`X-Forwarded-For` …) count as remote. Devices can't shut down / update / uninstall.
+- [x] Routes: `/api/gateway/info` (public), `/api/devices/pair` (public), `/api/devices/pairing`
+  (code + `namma://pair` link + QR), `/api/devices` list/rename/revoke/me, `/api/devices/inbox`,
+  `/api/gateway/settings` (`server.public_url`).
+- [x] App inbox as a comms channel (`app`): routines, watchers, reminders and `send_message`
+  reach the phone; the desktop toast still fires when only the inbox got it.
+- [x] `namma devices pair|list|revoke` (terminal QR); `namma serve --lan` and
+  `namma serve --tunnel cloudflared|ngrok` (`core/tunnel.py`) for testing from source,
+  both forcing device keys for remote callers. Verified live 2026-11-28 in a scratch
+  profile: CLI code → pair over HTTP → key-less REST 401 / WS refused, key 200 / hello,
+  code single-use.
+- [x] Settings → **Devices** tab (web/desktop): pair with QR, public URL, rename/revoke.
+- Tests: `test_gateway.py` (21), web `devices.test.jsx` (3) + the every-section render test.
+
+**Android app** (`mobile/android/`, Kotlin + Compose + Material 3, minSdk 26, target 36)
+- [x] Floating capsule bottom bar (Chats · Projects · Learn · Agents · More), no side drawer;
+  48dp targets, TalkBack labels/roles/live regions, custom actions for swipe-delete.
+- [x] Chats with live streaming over `/ws` (resume from the last seq), tool-step timeline,
+  approval cards, sudo prompt, stop, model + mode per chat, attachments, plan strip,
+  native Markdown (code, tables, images with the device key), native question cards.
+- [x] Projects (chats, documents upload/trust/remove, notes, coding-agent workspace + crew),
+  Learning Room (topics, depth, syllabus upload, build/revise path, modules, continue,
+  insights, module-complete → next), Agents (personas + create from description + room
+  specialists), More (memory, notifications inbox, automations, messaging + trust, models,
+  tools, skills, MCP, servers, linked devices + pairing QR, appearance).
+- [x] Pairing: QR scan (zxing), `namma://pair` deep link, manual; keys sealed with Android
+  Keystore AES-GCM; several servers; background inbox notifications (WorkManager 15 min).
+- [x] Voice: in-app `SpeechRecognizer` dictation with live partial text (system dialog
+  fallback) and `TextToSpeech` read-aloud with an auto-read option — no API keys.
+- [x] Builds: debug + minified release (2.3 MB); version from `namma_agent/version.py`.
+- [x] Screen tests: `ScreensTest` renders 11 screens (Robolectric native graphics) against
+  `FakeAgent`; it caught and fixed: dark-mode black text (root `Surface`), silent empty
+  chat on a bad JSON reply (now an error state), tertiary-coloured "online" dot.
+- [x] Run on an emulator 2026-11-28 (see the follow-up below). A real phone (camera QR scan,
+  Google dictation, background notifications) is still not verified.
+
+**Follow-up (owner, 2026-11-28): desktop look, full settings, setup mode, working QR**
+Owner report: the app didn't look like the desktop, settings were thin, persona coins looked
+wrong, the QR needed a typed address and didn't work, and setup mode was missing.
+- [x] **QR root cause:** the desktop engine listens on 127.0.0.1 only, so the QR carried no
+  address a phone could reach. New `core/lan.py` `LanAccess`: Settings → Devices → **Allow phones
+  on this Wi-Fi** starts a second listener on `0.0.0.0:8765` in the same process (device keys
+  forced for remote callers; persisted as `server.lan_access` / `server.lan_port`), a UDP
+  discovery responder (port 48765, `NAMMA_DISCOVER`), and **Share over the internet**
+  (cloudflared / ngrok via `core/tunnel.py`). Routes `GET/POST /api/gateway/lan`,
+  `POST /api/gateway/tunnel`; `gateway_urls()` includes the LAN listener. The web tab refuses to
+  make an address-less QR and says why. Android: **On this Wi-Fi** discovery on the connect
+  screen; a code-only QR auto-fills the found agent; emulator hint (`10.0.2.2`).
+- [x] **Desktop look:** the desktop's tokens and five themes (light + night), Cinzel / Gelasio /
+  JetBrains Mono (OFL, bundled), 104 Tabler icons + 9 Roman role emblems as vector drawables
+  (`tools/make_icons.py`), the coin medallion, the engraved persona coins (fill + ink layers,
+  like the desktop masks), and the painted-paper `ChatBackdrop` with the ink drawing. The home
+  tab is the desktop sidebar (brand, New chat, search, recent, persona coin row). Tabs: Chats ·
+  Projects · Learning · Memory · Settings.
+- [x] **Composer and modes like the desktop:** Agent · Chat · **Setup** mode chip with emblems,
+  model chip, welcome hero; Setup mode's secure fields post to `/api/setup/secret` (the vault),
+  never into the chat.
+- [x] **Settings parity:** a hub with every desktop section — Behavior, Persona, Appearance,
+  Notifications, Model (providers, keys, models, add-a-model wizard), Skills, Toolsets, MCP (with
+  the catalogue), Routines & watchers, Messaging, Devices, Memory, Security, Checkpoints,
+  Learning, Status, About — and a first-run setup screen when the agent has no model.
+- [x] **Emulator:** SDK + `NammaPixel` AVD (API 36 Google Play x86_64) installed on D:
+  (`D:\Android\Sdk`, `D:\Android\avd`), existing accepted licences reused. Verified live
+  against a scratch agent (LAN 8765): pairing by `namma://pair` link → device listed; chats,
+  new chat, mode menu, Setup mode, settings hub, Model, Behavior; Auto mode toggle round-tripped
+  to the agent's config; a message over `/ws` with the agent's error and Retry rendered.
+  Bugs found on the device and fixed: swipe-delete red showing through see-through rows,
+  faint persona masks on the Persona page, a looping backdrop animation (~26% CPU, removed),
+  discovery answering `127.0.0.1` inside the emulator (falls back to the packet's source).
+- [x] Screen tests: 12 screens; release APK 4.2 MB (fonts + art).
+- [ ] Not verified: camera QR scan on a real phone; the Windows firewall prompt for the LAN
+  listener on a fresh machine; the GitHub Actions Android jobs.
+
+**Round 3 (owner, 2026-11-28/29): hosted-agent mode, QR that works, data truth, maths & diagrams, memory graph**
+Owner report: the installed desktop showed "Install segno… to show a QR" and an old
+Devices tab; the `serve --lan` QR scanned but did nothing; launcher icon not the desktop's;
+dark-mode text invisible on the connect screen; pixelated medallion; composer menus
+floating away from their chips; mermaid / LaTeX shown raw; lesson answer cut off; OpenAI
+"no key" though configured; asked for a real way to use a VPS agent from the desktop and
+phone without a public HTTPS address.
+- [x] **Root causes found:** the installed desktop was an older build whose bundled Python
+  had no `segno`; terminal QRs come out inverted on a dark terminal and the scanner skipped
+  inverted codes; a `namma://` link in a QR does nothing in most camera apps; the app read
+  fields the server never sends (`key_set` on provider connections, `version` in
+  /api/config, `chunks` instead of `chunk_count`) and its screen tests used a fake server
+  that invented them.
+- [x] **QR:** QRs carry `http(s)://<agent>/pair#code=…` (`pairing_qr_link`); new public
+  `/pair` page hands the code to the app (code in the fragment, never logged); the web UI
+  draws the QR itself (`qrcode-generator`) so it never needs `segno`; terminal QR forced
+  dark-on-light with ANSI; the app's scanner reads inverted codes (MIXED_SCAN) and both link
+  shapes (`data/PairingLink.kt`).
+- [x] **Data truth:** `/api/configured_providers` sends `key_set` (env or vault),
+  `/api/config` sends `version`, the app reads `chunk_count`; new
+  `tests/test_mobile_contract.py` (33) calls the real routes and checks every field the app
+  relies on; FakeAgent corrected to real shapes.
+- [x] **Desktop: two modes** (`desktop/src/ssh.js`, `relay.js`, `main.js`, `pages/connect.html`):
+  *This computer* (local engine) or *Hosted agent* (window onto a server). Hosted over
+  **SSH**: system OpenSSH port forward to the server's 127.0.0.1:8000 (BatchMode, no
+  passwords stored, reconnects), pairing code minted over SSH with the new
+  `namma devices pair --json` (runs as the agent's user), separate attempt tunnel so a
+  failed try never breaks the session; or *Address + pairing code*. Tray **Runs on**
+  submenu; Settings → Devices *Where your agent runs* card; connect page Back button.
+- [x] **Phones through the desktop in hosted mode:** `PhoneRelay` on :8765 forwards HTTP and
+  `/ws` to the hosted agent, adds `X-Forwarded-For` (so the server requires each phone's own
+  key), answers Wi-Fi discovery; pairing QR points at the relay; state persists across restarts.
+- [x] **Android:** launcher icon from the desktop's `icon.png` (`tools/make_launcher.py`,
+  adaptive + monochrome); `LocalContentColor` from the theme (dark text fix); mipmapped
+  high-quality painters for coin art (no pixelation); `AnchoredMenu` opens mode/model menus
+  directly above their chips; code-font ligatures off (`-->` stays three characters);
+  **maths** (`MathText.kt`: remark-math rules, native Unicode fast path for simple TeX) and
+  **mermaid / display maths** in passive WebViews with the web UI's KaTeX 0.16.47 and mermaid
+  12.3.0 (`WebRender.kt`, `tools/vendor_web.py`), tap to zoom; lesson answer bubble like the
+  desktop (full answer, option letters, confidence); **Memory tab** rebuilt
+  (`MemoryScreen.kt`): force-directed knowledge graph with pan/zoom/tap, type legend filters,
+  entity sheet (attributes, links, source facts), ranked entities, core memory, search.
+- [x] **Verified live** (emulator API 36 + a throwaway agent with a master token standing in
+  for a VPS): desktop paired with it; relay on; phone paired through the relay with the
+  QR's web link and listed on the "server"; chat with display/inline maths, a mermaid
+  diagram and the answer bubble rendered; menus anchored; dark Settings and Connect
+  readable; launcher icon. The real Electron app in hosted mode (driven over CDP): mode
+  card, relay toggle, pairing QR to the relay, connect page, SSH error messages (refused
+  connection, `-o…` option injection rejected), relay restored after restart, Back.
+- Tests: Python 1,838 (+33 contract), web 171 (+2: browser-drawn QR, hosted relay pairing),
+  desktop shell 23 (+4: SSH target parsing/args, forwarded headers, live HTTP+WS relay),
+  Android `ParsingTest` (8) + 13 screen shots (graph and core memory). Release APK 6.5 MB.
+- [x] **Real VPS (owner's Oracle free-tier E2.1.Micro, 2026-11-29):** wiped on the owner's
+  instruction (old agent + data + `namma` user, Ollama + model, Docker + its GitHub-MCP
+  container, home leftovers; SSH and the base OS kept), then installed this working tree
+  with `deploy/install.sh` (snapshot uploaded as a local git repo; CRLF normalised; origin
+  set back to GitHub afterwards). Agent active, master token enforced (401 key-less),
+  `/pair` served. The real Electron app connected **over SSH** with the owner's key through
+  the connect page, minted the code over SSH as the `namma` user, paired, and showed the
+  VPS agent; relay on; the emulator **and the owner's own phone** paired through the relay
+  and are listed on the VPS.
+- [x] **Tables on Android** (owner report 2026-11-29): rows were sized independently, so columns
+  didn't line up and stripes stopped short. Now a real grid (`MdTable`, SubcomposeLayout):
+  column width = widest cell (wrapping past 240dp), grows to fill or shrinks to fit the
+  screen (min 96dp) before scrolling, full-width stripes, `$k$` in cells as maths, measuring
+  copies hidden from TalkBack. `TableTest` checks alignment and the maths cell.
+- [ ] Not verified: the new installer on the owner's PC; a model on the VPS (none configured,
+  so chats there weren't exercised); SSH with a passphrase-protected key.
+
+**Round 4 (owner, 2026-11-29): sub-agents on Android, no phantom model, hosted mode that keeps working, every valid route, the agent on the phone itself**
+Owner report: Android didn't show sub-agents; the composer's model chip said "big-pickle" (never set up) as the
+default; a configured hosted agent sent the desktop back to the setup page whenever it couldn't connect, and
+"This computer" forgot it; the hosted agent and phones should work away from home Wi-Fi; and the agent should
+be able to run on the phone with no desktop or VPS, with phone-appropriate tools and files.
+- [x] **Sub-agents on Android** (`data/Runs.kt`, `ui/chat/RunsStrip.kt`, `ChatViewModel`): `subagent` events +
+  `GET /api/runs` on load; a strip above the composer ("Sub-agents · 1 working · 1 done", live tool line when
+  collapsed) opens to cards in tree order with status, current tool, step trail, result, error, stats and
+  **Stop** (`POST /api/runs/{id}/cancel`); a finished background task's report lands in the chat.
+- [x] **Root cause, big-pickle:** `/api/config` returned the legacy `provider:` model (the shipped
+  `opencode/big-pickle` placeholder) even when the user's configured default was another model; the Android chip
+  (and the web chip's fallback) labelled "Default" with it. `service.default_model_info()`: the active model
+  profile (`active_model`, else first); with none configured, the legacy chain only when `provider_ready()`
+  (user-set, key present), else empty. `/api/config` adds `model_id` / `model_name`. Android chip reads
+  `model_id`, menu says "Default · <label>", "No model set up" when there are none.
+- [x] **Desktop hosted profile kept** (`desktop/src/hosted.js` (pure, tested), `main.js`, `pages/reconnect.html`,
+  `connect.html`, `preload.js`): `hostMode` (local | hosted) is separate from the saved `remote`; "This computer"
+  no longer revokes or forgets it; tray *Runs on → Hosted agent (target)*, Settings → Devices *Switch to …* and the
+  connect page's saved-agent card switch back with no setup; *Forget hosted agent* is its own action (confirm,
+  best-effort revoke). Boot failures are classified: SSH key refused / host key changed / bad key file / no SSH
+  client / device key revoked / unreadable sealed key → the connect page with the reason ("reconfigure"); anything
+  else (offline, timeouts, DNS, server restarting, 5xx) → a **Reconnecting** page that retries on its own (3 → 30 s
+  backoff, immediately on resume from sleep) with *Try now* / *Use this computer for now* / *Change*.
+- [x] **Every valid route, desktop:** a hosted profile has routes — SSH, the address it was paired at, and the
+  agent's other addresses learned after connecting (`/api/devices` → `urls.public` / `urls.lan`, loopback
+  dropped) — tried last-good first. A watchdog checks `/api/health` every 20 s; after ~1 minute of misses it
+  re-runs route selection (leaving home Wi-Fi: a LAN route falls over to SSH or the public URL) and only then shows
+  the reconnecting page.
+- [x] **Every valid route, phone:** `/api/devices/pair` now returns `urls`; profiles keep `altUrls` (also
+  refreshed from `/api/devices`); when the socket stays offline (~20 s) or the network changes
+  (`registerDefaultNetworkCallback`), `AppState.failover()` probes the routes and moves the link to the first that
+  answers. Same device key everywhere (one server). Servers list shows the extra routes.
+  Valid matrix: desktop→VPS over SSH from anywhere; desktop/phone→agent at its public URL from anywhere;
+  phone→desktop or →VPS-through-the-relay on the same Wi-Fi only (a phone has no SSH); off-LAN without a public
+  URL the phone uses the on-device agent below.
+- [x] **The agent on the phone** (`mobile/android/.../device/`): *Run the agent on this phone* on the connect
+  screen / Servers list creates a `device` profile; `DeviceApi` + `DeviceSocket` answer the app's REST and `/ws`
+  in-process, so the same chat UI, approvals, plan strip and sub-agent strip work unchanged.
+  - `LlmClient`: Anthropic Messages (SSE, tool_use), Gemini generateContent (function calls), any
+    OpenAI-compatible endpoint (SSE, tool_calls; OpenAI, OpenRouter, Groq, DeepSeek, Mistral, xAI, OpenCode Zen,
+    custom URL) — presets mirror `core/providers/catalog.py`; models listed live from the key (no promoted
+    defaults); keys sealed with the Android Keystore.
+  - `DeviceAgent`: generate → tools → loop (16 steps), the server's event stream, approval gate for destructive
+    tools (once / this chat / auto mode), **parallel sub-agents** (`delegate_task`, read-only tools, live
+    `subagent` runs with trail, Stop via a flag that never aborts the parent turn), titles, history.
+  - `PhoneTools` (different from the desktop): device_info, current_time, web_search (DuckDuckGo HTML),
+    web_fetch (private/loopback/CGNAT addresses refused), files in a private workspace (list/read/write;
+    delete + save_to_downloads ask first; path escapes refused), intents the user confirms (compose_email,
+    compose_sms, dial_number, add_calendar_event, set_alarm, set_timer, open_map, open_url, share_text),
+    clipboard (read asks first), notify / schedule_reminder (WorkManager), remember / recall / forget,
+    update_todos. No shell, no whole-filesystem access, nothing sent without the user tapping Send.
+  - `DeviceDb` (SQLite in app-private storage): chats, turns, facts, runs, settings.
+  - UI: first-run *Give … a brain* (provider → key → live model list → save and test), tabs Chats · Memory ·
+    Settings (Projects/Learning are server features and say so), Settings → Model / Phone tools / Behavior
+    (name, default mode, auto mode) / Agents; Memory tab lists, searches, adds and forgets facts; no Setup mode.
+- Tests: Python `test_cross_device.py` (5); desktop shell 29 (+6 hosted: failure classes, route order, learned
+  addresses, boot mode, backoff, shell wiring); Android 22 at first, 27 after the live fixes (+16: `DeviceAgentTest` 13 — tool loop against a fake
+  OpenAI-style provider, chat mode sends no tools, approval decline keeps the file, parallel sub-agents as runs,
+  Anthropic SSE tool_use, no-model message, DeviceApi contract + upload names, workspace escape, web helpers;
+  `RoutesAndRunsTest` 2; `ScreensTest` +`onDeviceMode` and the sub-agents strip). Web 171.
+- [x] **Live runs (owner: "test live", 2026-11-29).** No key was typed into the app: a localhost-only test proxy
+  read the owner's Groq key from `.env` into its own process and the emulator's on-device agent used it as a
+  key-less "Other (OpenAI-compatible URL)" model (`http://10.0.2.2:18080/groq/v1`); models `openai/gpt-oss-120b`,
+  then `openai/gpt-oss-20b` once the 120b daily cap (200k tokens) ran out.
+  - Emulator (real app, debug APK): connect screen → *Run the agent on this phone* → first-run setup listed the
+    key's models live → *Save and test* → phone tabs; real chats: `write_file` + `list_files` (file verified in
+    the app sandbox), `delete_file` → approval card → **Deny** → file kept; `schedule_reminder` → the
+    notification fired at the set minute ("Reminder: Remember to drink water!"); `compose_email` → Gmail opened
+    (welcome tour: no account on the emulator, so the draft screen itself wasn't seen); sub-agents in the live
+    strip (cards, steps, timing, failed/cancelled states); **Stop** ended the turn and cancelled the running
+    sub-agent; Settings → Model *Add a model* and switching the default.
+  - JVM (`LiveDeviceAgentTest`, opt-in via `NAMMA_LIVE_BASE`/`NAMMA_LIVE_MODEL`): remember + current_time, web
+    search + fetch answered correctly (Brahmin's Coffee Bar, MTR) through six rate-limit pauses.
+  - Desktop (dev Electron, fully scratch profile, driven over CDP) against the owner's VPS: connect over SSH
+    (paired); *This computer* and back with no setup; agent service stopped on the VPS → after ~1 min the
+    **Reconnecting** page (logged "unreachable"), service started → back on its own within ~5 s; a refused SSH
+    key → connect page with the saved agent and the reason (logged "auth"); fixed from that page; **Forget** →
+    key revoked on the VPS and profile removed. The two test device keys were revoked; the VPS is back to its
+    earlier devices and the service is active. Real `data/` and `~/.namma_agent` byte-identical before/after.
+- [x] **Fixed from the live runs:** (1) rate limits (HTTP 429, free tiers allow ~8k tokens/min) are waited out
+  per the provider's "try again in Ns" (≤30 s, 4 tries, a note in the steps) instead of failing the turn; waits
+  over a minute (a daily cap) fail at once with "pick another model"; (2) a call to a tool that doesn't exist
+  (the provider rejects the whole request) is retried with the real tool names; (3) old tool results are
+  trimmed before every call and "request too large" (413) retries with all results trimmed; tool output caps
+  8k (main) / 5k (sub-agent), `web_fetch` default 6k chars; (4) `web_fetch` keeps `<article>`/`<main>` and
+  drops nav/header/footer (a news page came back as its menu); (5) a sub-agent or turn out of steps writes up
+  what it found — the tools stay offered (gpt-oss calls one even when none are, and Groq refuses that), any
+  call is ignored, and with no text it falls back to the tools' findings; no-tools calls send the history as
+  plain text; (6) an empty final answer gets one nudge; (7) *shared* `Actions` ran the refresh after the
+  success snackbar, so leaving a settings screen within ~4 s skipped it (the composer kept the old default
+  model) — refresh now runs first (server mode too); (8) on `stopped` the reply stops showing "working" dots
+  (server mode too); (9) desktop: after a failover the SSH tunnel waits for its old local port (a new port is a
+  new origin and resets the page); (10) on-device chat previews are plain text, not raw Markdown.
+- [ ] Not verified / limits: Gemini's native adapter (no Google key in `.env`) and Anthropic's (no key) — both
+  only against fakes; whether models put several `delegate_task` calls in one reply depends on the model
+  (gpt-oss didn't, so its sub-agents ran one after another); the draft screen of a real mail app (needs an
+  account); calendar/alarm intents on a physical phone; image attachments aren't shown to the model in
+  on-device mode; the desktop route failover between *different* routes (the VPS has no public URL, so only
+  the SSH route exists there).
+
+**Round 5 (owner, 2026-11-29): diagrams that stay broken, token budget, phone learning chats on the desktop, on-device parity**
+- [x] **Diagram error until reopened — root cause:** while a reply streamed, an unclosed ```mermaid fence (plus the
+  "▍" cursor) was handed to the diagram view; mermaid failed and drew its error "bomb"; the WebView was built
+  once with no update path, so the finished diagram never replaced it until the chat was reopened. Fix:
+  `MdBlock.Code.closed` (unclosed fences → `MermaidPending` "Drawing the diagram…"); `WebSnippet` redraws when its
+  content changes (after it settles, 350 ms, so streaming doesn't rebuild per token; callbacks via
+  rememberUpdatedState); mermaid `suppressErrorRendering` + error nodes removed. Also fixes maths paragraphs that
+  stayed stale while streaming.
+- [x] **Diagrams that don't parse:** like the desktop, the failure is reported (`/api/render_error`, or the
+  on-device agent's note) and the next turn's <context> says "RENDER ERRORS in your previous reply…"; and both
+  apps now retry a failed diagram once with `A[label (with parens)]` labels quoted (`quoteMermaidLabels`,
+  Visuals.jsx + WebRender.kt) — the most common model mistake; valid diagrams are untouched.
+- [x] **Token budget on the phone:** every reply shows "1.2s to first token · 1,318 of 20,000 tokens (+N cached)"
+  (budget from Settings → Behavior), also for replies loaded from history (turn meta ttft/tokens/cached); the
+  turn-budget / context-compaction / tools-trimmed notices appear as steps; sub-agent cards show tokens and
+  "budget 8K tokens · 12 rounds".
+- [x] **Phone learning chats listed as normal chats on the desktop — root cause:** the desktop listed any chat
+  whose `session_started` it heard as "Untitled session" unless it knew the chat's context locally — never true
+  for a turn started on the phone. `session_started` now carries `kind` / `project_id`; `listStartedChatNow`
+  (sessionList.js) lists only plain chats early; learning/project chats wait for the server's list (which excludes
+  them).
+- [x] **On-device agent behaves like the desktop (owner screenshot: gpt-5.6-terra "Function tools with
+  reasoning_effort are not supported… set reasoning_effort to 'none'")**: the phone's OpenAI-compatible client
+  now follows openai_compat.py — reasoning_effort "none" with tools for gpt-5.6, max_completion_tokens for
+  OpenAI/gpt-5+/o-series, no custom temperature where refused, temperature 0.3 and an 8,192-token cap otherwise,
+  and the same adaptive repair-and-retry on a 400 that names a parameter (the screenshot's exact error is a test).
+  Anthropic and Gemini get the same temperature/cap. Reasoning (`reasoning_content`/`reasoning` deltas and inline
+  `<think>…</think>`, split across chunks) goes to the Thinking step, never the answer. The system prompt is the
+  desktop's (persona.py): `core.yaml` identity/tone/do's/don'ts (copied into the APK at build time,
+  `assets/persona/core.yaml`), the date policy, the agent/chat preamble (phone tools in place of the shell),
+  the formatting rules; the date and recalled memory ride the latest message in a <context> block, so the system
+  prompt stays cache-stable.
+- [x] Chat previews on the phone skip code fences.
+- [x] Verified live: emulator + Groq via the localhost key proxy — a streamed diagram showed "Drawing the
+  diagram…" then rendered in place; the earlier broken one (`G[Let coffee brew (≈5 min)]`) renders after the
+  label retry; render-error note reached the model (it replied with a "clean version"); stats line and Thinking
+  step shown. Web UI (scratch server, browser): a "phone" socket started a learning-chat turn and a plain one —
+  Recent listed only the plain chats, within a second, no reload.
+- Tests: Python `test_cross_device.py` +1 (session_started kind); web 177 (+4: listing rule, label quoting);
+  Android 45 (+7 `ParityTest`: gpt-5.6 body rules, the screenshot's error repaired, a turn recovering from it
+  with Thinking routed and the <context> date, persona from the real core.yaml, split think tags, unclosed
+  fences, budget lines).
+- [ ] Not verified: gpt-5.6-terra itself from the phone (the OpenAI key is in the vault, not `.env`; covered by
+  the exact-error test); the desktop app reading phone-started learning chats in a packaged build.
+
+**Round 6 (owner, 2026-11-29): thinking and plan lost when you leave a running chat; a side pane on the phone**
+- [x] **Thinking/plan gone after switching chats — root cause:** a chat's history holds only finished turns. The
+  phone's chat screen is rebuilt when you navigate, so the live events it had were dropped and reopening showed
+  just the prompt; the web UI did the same after a reload, or for any turn started on another device (idle status,
+  empty timeline, no plan). Desktop tab switching inside one window was already fine (state kept in memory).
+- [x] **Fix — a live snapshot of the running turn:** `server/live_turns.py` `LiveTurns` folds every published
+  event into a per-chat snapshot (text so far, steps via the agent's own `_record_step`, pending approvals,
+  running/turn ref/model) and drops it when the turn ends; `GET /api/sessions/{id}` returns it as `live`. The
+  on-device agent has the Kotlin twin (`device/DeviceLive.kt`), fed by `DeviceAgent.emit`.
+- [x] **Clients restore it:** web `liveTurn.js` `restoreLiveTurn` (hydrateSession) → streaming reply, timeline
+  incl. approvals, "thinking" status, turn ref and the plan's prompt; Android `ChatViewModel.restoreLive` → the
+  streaming message with its steps, busy state, approvals. Thinking deltas fold into one "Thinking" step on both;
+  history reloads keep each reply's plan (`Msg.plan`) and the prompt's saved id (`prompt_saved` event).
+- [x] **Workspace sheet on Android (the desktop's side pane, phone-shaped):** top-bar button (dot while
+  sub-agents run) opens a bottom sheet with Runs / Plan / Files / Preview, grouped per prompt newest-first like
+  the desktop (`data/Workspace.kt` ports promptGroups.js + chatFiles.js); tap a prompt to jump to it; Files =
+  attachments + generated `/api/media` files, and on-device the agent's own folder (`GET /api/device/files`);
+  Preview shows images, HTML (authenticated WebView) and text. The composer dock now shows only the current
+  prompt's runs and plan, as on the desktop.
+- [x] **Found live, fixed:** Groq's gpt-oss streams reasoning but 400s when `reasoning_content` is echoed back
+  on history ("property 'reasoning_content' is unsupported"), so every second step of a tool turn failed on the
+  desktop/server. `openai_compat.py` now drops the field on that error and for the provider's lifetime.
+- [x] **Verified live (Groq through the localhost key proxy, scratch server, no real data touched):** web — a turn
+  started from a second client, the chat opened fresh in the browser showed its thinking, plan step, pending
+  approval, Todos and the side pane's Plan tab; approving there continued the turn. Emulator, on-device — sent a
+  multi-step prompt, went to Settings and back: thinking + every step + live plan + Stop restored; workspace sheet
+  Plan / Files (3) / Preview of `shopping.md` worked. Emulator linked to the desktop server — sent, switched to
+  another chat and back: thinking, tools, plan restored and still updating live.
+- Tests: Python `test_cross_device.py` +2 (mid-turn viewer, chat endpoint `live`), `test_providers.py` +1
+  (reasoning echo repair); web 179 (+2 restoreLiveTurn); Android 50 (+5: `WorkspaceTest` 4,
+  `DeviceAgentTest.aChatOpenedMidTurnShowsItsProgress`; `ScreensTest.reopenedChatShowsTheRunningTurn` + workspace).
+
+**Round 7 (owner, 2026-11-29): memory graph Fit button; a sub-agent step limit in Settings**
+- [x] **Android memory graph — Fit did nothing (graph vanished) — root cause:** the button set the scale to 0
+  and relied on the "fit on first show" effect to run again, but that effect is keyed on the layout and canvas
+  size, which don't change — so the canvas drew at scale 0. Now one `fitView(points, size)` (MemoryScreen.kt)
+  serves both the first show and the button, fits the entity types currently shown (type filters), and centres
+  on the true bounding-box centre (a single entity used to land half a unit off).
+- [x] **Sub-agent step limit, desktop + phone:** `delegation.max_steps` (config.yaml, read live by
+  `DelegationManager`): 0 = follow the main tool step limit (25 when that's unlimited), otherwise its own limit
+  — previously sub-agents could only inherit the main agent's. A model's `budget.max_steps` can still only lower
+  it. Settings → Behavior on the desktop (web UI) and on the phone when linked to a computer/server.
+- [x] **On-device agent:** its hard-coded limits (16 per turn, 8 per sub-agent) are now Settings → Behavior
+  "Tool step limit" / "Sub-agent step limit" (0 = default, capped at 100), via `/api/device/settings`.
+- Tests: Python `test_delegation.py` +1; web `behaviorSettings.test.jsx` (2); Android `MemoryGraphTest` (4),
+  `DeviceAgentTest.stepLimitsComeFromSettings` (a sub-agent limited to 3 rounds makes exactly 3, then reports).
+- [ ] Not verified on a device (owner is testing physically): the Fit button and the new settings rows.
+
+**Round 8 (owner video, 2026-11-29): the phone chat jumps while a diagram loads (the desktop is fine)**
+- [x] **Root cause:** a diagram's WebView box started at a 160dp placeholder, then the page's `load` event
+  reported the still-empty page (~4px) and collapsed it, then mermaid's drawing grew it, and a ResizeObserver
+  reported in-between sizes. Every change moved the reply in the bottom-anchored chat list (4-5 jumps in the
+  video). The height cache that should have prevented it lived only in memory, so each app start repeated it.
+- [x] **Fix:** the box's height is decided before drawing and never changes on screen
+  (`ui/components/DiagramSize.kt`). The first time, it's estimated from the code (flowchart direction, ranks and
+  breadth, sequence messages, gantt tasks; scaled to the width, clamped 120-560dp) and the drawing is scaled to
+  fit inside it; the height the diagram really needed is saved on the phone (`diagram_heights` prefs), so later
+  opens are exact. One height per diagram for the whole app run, so scrolling back never resizes it either.
+  The WebView pages now report size only after content is drawn (maths too), so no box collapses to empty.
+- Tests: Android `DiagramSizeTest` (3: ranks/breadth incl. the video's diagram, bounded estimates, box height
+  stable all run + saved for next time). Android 58 (+1 opt-in live).
+- [ ] Not verified on a device (owner is testing physically).
+
+**Read-aloud rebuilt on Android (owner, 2026-11-29: "not feeling good with the tts")**
+Root causes in the old `SpeechOutput`: the engine's default voice at a fixed speed; a new engine per chat screen
+(an auto-read right after opening was dropped while it started); Markdown read almost raw (emoji names, arrows,
+TeX, whole URLs) and tables skipped; auto-read only after the whole reply; Kannada/Hindi read by the English
+voice; no pause/speed/progress; no audio focus.
+- [x] `voice/SpeechText.kt`: Markdown → speech. Code/diagrams/data become one note, question cards say so, reply
+  chips and secure fields are skipped; small tables read row by row ("Mysuru: Population 920,550"), big ones
+  summarised; headings and list items are sentences; links read their text, bare URLs their site; simple maths
+  spoken (x², a/b), bigger formulas noted; emoji/decoration dropped; →, ≈, ~, °C, e.g., i.e., vs., number ranges
+  said in words (phone numbers left alone); sentence split that keeps "Dr." and "3.5"; ≤320-char chunks that
+  never mix scripts, each tagged with its script's language (kn, hi, ta, te, ml, bn, gu, pa, …).
+  `StreamCutter`: hands over finished blocks/sentences of a streaming reply exactly once, waits for open code
+  fences, never repeats when the final text differs from the stream.
+- [x] `voice/ReadAloud.kt`: one app-wide engine (`AppState.voice`), requests wait for init instead of being
+  dropped; best installed voice for the language (natural/high quality, offline first) or the one picked;
+  per-language voices for Indian scripts; speed/pitch applied at once; pause/resume/skip with progress;
+  audio focus `GAIN_TRANSIENT_MAY_DUCK` + `USAGE_ASSISTANT` (other audio ducks; a call pauses it); preview.
+- [x] Chat: auto-read follows the reply as it streams (first sentence first); player bar above the composer
+  (Reading n/N, back, pause/resume, forward, speed chip 1→1.25→1.5→1.75→2→0.75×, stop, progress); reading stops
+  when leaving the chat. Settings → **Voice** (both modes): auto-read, speed and pitch sliders, "read each
+  language in its own voice" (lists installed Indian-language voices), Automatic or a picked voice with ▶ preview,
+  all languages, Download voices / Android TTS settings. Notifications' old "open Android settings" row now
+  opens this screen.
+- [x] Fixed while verifying: the chat list didn't follow new messages after a send (the reversed list keeps
+  its anchor, so "at the bottom" read as index 2) — a send now always jumps to the newest (server mode too).
+- [x] Verified on the emulator with Google's TTS engine: the Voice screen listed the real voices (quality,
+  offline), ▶ preview took audio focus as above and released it after; a reply read with the player; a streamed
+  reply (Groq via the localhost key proxy) was read while it arrived — "1 of 2" → "2 of 2" → done, focus
+  released; pause → Paused, speed chip → 1.25×, resume continued. (Audio itself wasn't listened to here.)
+- Tests: `SpeechTextTest` (11): symbols/emoji, links/URLs, blocks, tables, lists, maths, sentence split,
+  script languages, chunking, streaming cut, no repeats. Android 38 (+11) + 1 opt-in live; screen test covers
+  Settings → Voice.
+- [ ] Not verified: Kannada/Hindi voices on a real phone (the emulator image had only English voices
+  installed); how it sounds (no audio check here); other phones' TTS engines (Samsung's).
+
+**Telegram revamp + every chat channel**
+- [x] `comms/actions.py` (feature facade) + new `InboundBridge` commands for all bridges:
+  `/chats /projects /project new /note /learn /modules /continue /persona /memory /remember
+  /routines /status /where /home /pair /devices /export`; generic numbered pickers.
+- [x] Question cards (`comms/rich.py`): shown as lettered questions; typed "B" / "A, C"
+  becomes the card answer; quick replies.
+- [x] Telegram: inline-keyboard pickers, tap-to-answer, live tool status line (edited, then
+  removed), optional in-chat approvals (`comms.approvals: ask`), photos, `/add` files a
+  document into the open project, `/pair` sends a QR, `/export` sends the chat zip, new
+  command menu. Guide: `docs/TELEGRAM.md`.
+- Tests: `test_channels_phase8.py` (20); `test_comms.py` model-picker tests updated for buttons.
+
+**Desktop**
+- [x] Remote mode: `desktop/src/remote.js` + `pages/connect.html`; tray "Connect to a remote
+  agent…" / "use this computer instead"; key sealed with `safeStorage`; `namma://pair`
+  deep links (http(s) targets only). Desktop shell tests 19 (was 13).
+- [ ] Not exercised in a packaged build against a real remote agent yet.
+
+**Release / docs**
+- [x] `release.yml` `android` job attaches `NammaAgent-<ver>.apk` (signed with
+  `ANDROID_KEYSTORE_*` secrets, else debug-signed with a warning); `ci.yml` `android` job
+  builds + runs screen tests and uploads the screenshots. Not yet run on GitHub.
+- [x] `docs/REMOTE_ACCESS.md`, `docs/TELEGRAM.md`, `mobile/android/README.md`, README
+  "On your phone", DEPLOY_ORACLE Part 6b, COMMS, mkdocs nav, config.yaml comments.
 
 ### Phase 9 — Native remake: Electron app + Hermes-style redesign — `[~]`
 Owner request, 2026-11-25:
@@ -1232,6 +1650,262 @@ Branch `claude/phase9-w3-desktop-57ffaf`. How it works and how to build it: [`de
 - **Tests:** `test_roman_personas.py` (14), `w4.test.jsx` (roles, Legatus marking, the coins, the rail; plus the side-panel row).
 - **Verified live** in the Electron dev window: the rail coins and tooltips, the mode-list emblems, and switching to Caesar.
 
+### Phase 11 — Owner follow-ups after Phase 9, release 2.4.0 — `[x]` 2026-11-27
+Owner report from the dev desktop build (`cd desktop; npm ci; npm start`), with
+screenshots: dev toasts turned into "Electron"; Agent mode asked for the GitHub
+token in chat; the last todo kept spinning; the model's decisions were weak; no
+WhatsApp QR; the tray icon didn't match Start/taskbar; onboarding came back after
+an update; personas needed explaining and sub-agent visibility; persona portraits
+from the owner's images; release prep.
+
+- [x] **Dev toasts named "Electron"** (`desktop/src/toast.js` new, `src/main.js`).
+  - Root cause, found on this machine: Electron 45 gives each run a *random*
+    toast-activator CLSID and, when no Start shortcut carries the app's AUMID +
+    that CLSID, writes its own named after the exe. `Electron.lnk` (AUMID
+    `com.namma.agent.dev`, created 70 s after `Namma Agent (dev).lnk`) then
+    shadowed the dev shortcut, so the second toast said "Electron".
+  - Fix: a fixed AUMID + CLSID per build (`app.setToastActivatorCLSID`), written
+    onto the build's own shortcut (`Namma Agent (Dev).lnk`; the installer's
+    `Namma Agent.lnk` is updated in place), the legacy `(dev)` name retired, and
+    any Electron-made shortcut claiming our AUMID removed at start and 3 s after
+    each toast.
+  - Tests: shell `npm test` 9 → 11. **Not verified live** (a toast needs a run
+    launched outside Claude's MSIX identity; see the W3 testing finding).
+- [x] **Tray icon = app icon** (`desktop/scripts/make_tray_icons.py`): one renderer
+  for `icon.ico` and `tray.ico`: icon.png's light tile and statue at 128 px and up,
+  the bold mask in deeper ink below (thickened at 16–20 px). Checked visually at
+  16–256 px on light and dark backgrounds.
+- [x] **Decision layer** (`core/reflexes.py` new; `core/agent.py`; `tools/todo.py`;
+  research in `docs/DECISION_LAYER.md`, added to mkdocs).
+  - *Secure-field reflex*: Agent **and** Setup mode, owner turns in the app only
+    (never remote channels); fires on a named preset with a missing secret plus
+    setup intent, or a credential follow-up within 4 user turns. Replaces the
+    Setup-only guard. Owner question "am I running old code?": no; the guard
+    only covered Setup mode and the report was in Agent mode.
+  - *Plan-closing reflex*: a normally finished turn whose only unfinished todo is
+    the running step ticks it; pending steps and stopped turns are left alone.
+  - Each reflex emits `reflex`, shown as "Decision layer: …" in the timeline
+    (live and persisted).
+  - UI: an in-progress todo shows a paused icon (no spinner) once no turn runs
+    (`TodoPanel` `working`, ChatView, RightPane, App).
+  - Tests: `test_reflexes.py` (8); `test_setup_mode.py` (Agent-mode reflex,
+    chat-mode/no-intent negatives, history follow-up, remote channels);
+    `todos.test.jsx`.
+- [x] **WhatsApp redesign** (`comms/whatsapp_qr.py` rewritten, `comms/whatsapp.py`,
+  `comms/manager.py`, `service.py`, `server/api.py`, `core/setup.py`,
+  `webui/.../settings/WhatsAppPanel.jsx` new, `MessagingTab.jsx`, `api.js`,
+  `docs/COMMS.md`).
+  - **BUG-17 root cause**: neonize 0.3.18's whatsmeow was rejected (405) before a
+    QR was issued. neonize 0.12.4 + protobuf 7.36 get a real QR (probe on this
+    machine, then in the UI). Pinned in `requirements.txt` (the desktop bundle's
+    `pip install -r` upgrades it).
+  - QR session = explicit state machine (unavailable, idle, starting, qr,
+    pair_code, pairing, connected, reconnecting, qr_expired, logged_out, error)
+    with friendly errors (outdated, ban, replaced, no multi-device, timeout), QR
+    rotation countdown, a pairing-code alternative, stale-callback generations, one
+    shared session per process (a comms rebuild no longer orphans it), gateway
+    stop only detaches inbound. Linking opens the session at once and starts the
+    gateway.
+  - Recipient defaults to the linked account ("Message yourself"); empty
+    `NAMMA_WHATSAPP_TO` no longer means "anyone".
+  - Cloud API: live config, `verify()` against Graph with Meta error hints,
+    `send_now()` with the `hello_world` template fallback (131047), webhook
+    handshake works with the gateway stopped, **inbound only from
+    `NAMMA_WHATSAPP_TO`**, optional `X-Hub-Signature-256` check
+    (`NAMMA_WHATSAPP_APP_SECRET`).
+  - API: `GET /api/whatsapp/status`, `POST /api/whatsapp/{mode,number,link,verify,test}`;
+    the old `/api/whatsapp/qr` + `/relink` kept.
+  - Tests: `test_whatsapp_redesign.py` (28); `test_comms.py` webhook test now
+    sends from the configured number and asserts a stranger is ignored.
+  - **Verified live** (scratch server, real WhatsApp servers): Link with QR → QR
+    with a 55 s countdown within 2 s; stop → idle; Cloud panel renders all three
+    steps. **Not verified:** a phone scan and the pairing-code request (they would
+    link or notify a real phone).
+- [x] **Onboarding after an update** (`service.onboarding_status`,
+  `webui/src/onboarding.js` new, `App.jsx`): the provider wizard shows only when
+  no model is configured (`show_provider_onboarding`); a configured model whose
+  key can't be read opens the chat home. A version change (`/api/version` vs
+  localStorage) opens the chat home once. Verified on the scratch server (wizard
+  with 0 models; chat home with 1 model and no key). Tests: `test_setup_mode.py`,
+  `onboarding.test.js` (3).
+- [x] **Personas** (`core/delegation.py`, `core/builtins.py`, `core/persona.py`,
+  `personas/*.yaml`, `PersonaTab.jsx`, `RunsPanel.jsx`, `PersonaPortrait.jsx` new,
+  `ProfileRail.jsx`, `index.css`).
+  - Owner questions answered: before this change sub-agents never used personas
+    (a generic role prompt). Now `delegate_task` / `background_task` take
+    `persona` (top level or per task; validated, unknown → error with valid ids);
+    the schema lists each persona's new `best_for`. The child's system prompt adds
+    the persona's tone/dos/donts; `run.meta` stores `persona` and the complete
+    `system_prompt`. The Runs tab shows the portrait, a Persona line, the brief,
+    a folded System prompt, steps, result and transcript.
+  - Settings → Persona: an explainer (what a persona is, roles vs personas, how
+    Imperator uses them for sub-agents) and portrait cards with strengths/tone.
+  - Tests: `test_delegation.py` +4, `test_roman_personas.py` updated,
+    `personas.test.jsx` (4), `w4.test.jsx` (default persona shows the logo).
+- [x] **Persona portraits** (`webui/scripts/make_persona_portraits.py` new):
+  Seneca, Cicero, Aurelius, Augustus from the owner's images → engraving mask +
+  bold mask + silhouette, rendered on the logo's solid coin with the logo's
+  tokens (`--coin-face`, `--coin-ink`); the default persona uses the logo.
+  Checked in light, dark and a warm theme. `_PORTRAIT_RE` accepts bundled `.png`.
+  - `[x]` **Caesar** (round 2): the first `julius.jpg` was an iStock preview and
+    was skipped; the owner replaced it with an unwatermarked engraving, now
+    converted like the others (checked light and dark).
+- [x] **Live turn** (one, scripted: `scratch/live/live_turn.py`, gitignored; key
+  only in the process env; scratch data dir; real `data/` and `~/.namma_agent`
+  checksums identical before and after) on **gpt-5.6-terra**: 34.8 s, exit
+  completed. Imperator called `update_todos`, `about_namma`, `delegate_task` with
+  **Cicero** and **Seneca** (both runs completed; meta carried persona, brief and
+  the PERSONA block in the system prompt), and ended with all 3 todos done. It
+  did **not** call `request_secret`; the reflex opened the field ("Decision layer:
+  Opened the secure field for GITHUB_PERSONAL_ACCESS_TOKEN"). Tokens: turn 10.6K
+  in / 1.2K out; sub-agents 2.2K / 0.3K. Observed wording issue: the answer said
+  "when I request it" although the field was already shown below it.
+- [x] **Round 2 (same day, owner report from the dev build; all in 2.4.0):**
+  - **Setup planner** (`core/behavior_tree.py`, `core/setup_tree.py` new;
+    `core/agent.py`; `core/persona.py`). Live failures on gpt-5.6-terra: Setup
+    mode answered "What can you do?" as the general agent, and after the GitHub
+    token was saved promised to connect, then said `mcp_add_server` "isn't
+    exposed". A probe showed all 16 setup tools were sent; the model just
+    skipped the call. Fix, hybrid by the owner's choice (not 100 % deterministic):
+    a behaviour tree ticks before the model. The MCP branch (Setup + Agent mode)
+    resolves the preset (message, "[setup] saved NAME", or a follow-up to the
+    chat's goal), opens the secure field itself, adds the server itself through
+    the approval card once the token exists, waits ≤ 8 s and reads back the
+    status. Setup-only branches: capabilities and off-topic (no tools), providers,
+    Google, email, messaging, other MCP (topic tools + web search). The model gets
+    a `[setup planner: …]` note and, in Setup mode, only that branch's tools; a
+    call outside them is refused. Agent mode: explicit setup verbs only, full
+    tools, informational note. Setup prompt: a locked SCOPE section and the
+    planner's authority. Timeline notice "Setup planner: …"; events `planner`,
+    `reflex`, `prompt_saved` added to the event schema.
+  - **Live check** (3 Setup turns, scratch, gpt-5.6-terra): capabilities answered
+    only about setup; a poem request redirected to Agent mode; "connect github
+    mcp server" got the field above a correct one-liner. One model call per turn,
+    ~1.4K tokens each. Not live: the add-server step (needs a real GitHub token);
+    covered by tests.
+  - **Per-prompt grouping** (`webui/src/promptGroups.js` new; `RightPane.jsx`,
+    `ChatView.jsx`, `Message.jsx`, `api.js`, `RunsPanel.jsx`, `index.css`;
+    `core/interactive.py`, `core/agent.py`, `core/delegation.py`). Runs carry
+    `meta.prompt_turn_id`/`prompt_text`; the main turn emits `prompt_saved`; the
+    dock shows only the current prompt's runs and plan; the side panel groups
+    Runs, Plan, Files (and Preview's header) per prompt, newest first, and a
+    header click scrolls to the prompt and flashes it.
+  - **Resizable side panel**: drag handle (pointer + arrow keys, Home/End,
+    double-click resets), 280 px to 70 % of the window (max 900), remembered.
+    Verified in the browser: 340 → 578 px by drag, persisted.
+  - **Delegation**: Imperator delegates big multi-part work on its own (one
+    tool-using sub-agent per part, persona when it fits). Heavy test prompt given
+    to the owner (not run live: ~300K tokens).
+  - Tests: `test_setup_tree.py` (20), `test_delegation.py` +3, `test_setup_mode.py`
+    updated, `promptGroups.test.jsx` (5), `test_roman_personas.py` (Caesar png).
+- [x] **Round 3 (same day; all in 2.4.0):**
+  - **Run review verified against the data** (the owner's dev DB, copied read-only:
+    `subagent_runs` of the vector-database run). An outside evaluator called it a
+    6.5/10 research run. Findings per claim:
+    - *"Search results under the wrong queries; extracts not matching their URLs"*:
+      **true for what the user saw, not for the model.** The trail paired each
+      finished parallel call with the NEWEST running step of that tool, so 8
+      parallel searches showed their results in reverse (query 0 showed query 7's).
+      `_run_parallel` keys results by call id, so the model got the right pages.
+      The same bug affected the main chat's activity timeline. **Fixed:** every
+      tool event carries `call_id`; `_record_step`, the delegation trail and the
+      web UI reducer match on it (FIFO fallback). `test_parallel_provenance.py` (3).
+    - *"Milvus / LanceDB / pgvector coverage incomplete"*: **true, our bug**: all
+      three reports were clipped at `delegation.summary_chars` 6000 (`truncated=1`,
+      6,018 chars each). Now 20,000; one item per task keeps reports shorter.
+    - *"Generic documentation-index text instead of the page"*: **partly true**:
+      GitHub pages began with site chrome ("Skip to content… You signed in…").
+      **Fixed:** `web_extract` prefers `<main>`/`<article>`/`role=main`, skips hidden
+      and ARIA furniture, handles void tags, and labels each extract `[page: URL]`.
+    - *"Vendor evidence confused with independent"*: **mostly false**: the reports
+      label vendor case studies and benchmarks explicitly ("supplier-published …
+      not independent validation"); one blog was called independent without
+      checking its author. *"Homepage URLs as citations; weaker sources substituted"*:
+      **partly true.** **Fixed for any web-backed sub-agent** (not research-only):
+      an EVIDENCE rule in its prompt (exact page per claim, source type, "not found"
+      instead of substitution, estimates labelled).
+    - *"Sizing conclusions too strong"*: the final report already gated on
+      benchmarks and said "hypothesis"; no code change.
+  - **Delegation**: one task per compared item (six databases → six tasks), persona
+    only when the task matches its strength (research gets none); the Runs label
+    says "N tool calls · up to M rounds" (it read "40/8 steps").
+  - **Sub-agent reports like chat replies**: Markdown result and transcript; footer
+    with Copy, TTFT, tokens (cached), duration, budget; collapsed card shows tokens
+    and time; the dock uses the same card. Children now stream (no-op sink) so TTFT
+    is measured; `run.meta.stats`.
+  - **Any MCP server**: catalogue matching via word n-grams ("context 7"), optional
+    keys never asked for, a preset name alone never triggers setup ("how much memory
+    …"), `mcp_registry_search` (official MCP Registry, hints only: it's noisy and
+    lacks DeepWiki), a forgiving `mcp_add_server` (flat name/url/command; the
+    DeepWiki "name" error), the planner's fixed procedure for unknown servers, and a
+    post-reply connection check for servers the model adds. **Catalogue 11 → 33**
+    declarative presets (`SPEC_PRESETS`: url+headers or command+env; optional-key
+    headers dropped when unset, required ones kept).
+  - **Live** (gpt-5.6-terra, scratch, approvals auto-accepted there): "Configure
+    DeepWiki" → added and **connected (3 tools)**; "add context 7" → **connected
+    (2 tools)**, optional key mentioned, not asked; "Set up the Exa search mcp" →
+    secure field. One model call per turn.
+  - **Settings → Security**: add a secret (name normalised to `A_Z`), replace, delete
+    (confirm); `secret_set`/`secret_delete` validate, update the live env and the
+    redaction list.
+  - **Diagrams**: hover toolbar (Code = Mermaid source, Image = PNG at 2x on white,
+    Zoom = the image viewer); clicking the diagram zooms.
+  - **Desktop spell check**: `desktop/src/contextMenu.js` (suggestions, Add to
+    dictionary, edit roles by `editFlags`, link actions). Not verified in a running
+    Electron window (unit-tested).
+  - **Persona switch mid-chat**: a divider "Persona: X from your next message";
+    the explainer says what changes (manner only; history, memory, tools, model
+    stay; applies to every chat).
+  - Tests: `test_parallel_provenance.py` (3), `test_setup_tree.py` +7,
+    `test_tools_wave2.py` +1, `test_mcp_setup.py` +1, `test_delegation.py` +1,
+    web `diagram.test.jsx` (2), `personas.test.jsx` +1, shell +2.
+- [x] **Round 4 (same day; all in 2.4.0):**
+  - **Diagram zoom/copy broken** for labels with `<br/>`: verified in a real browser
+    with the owner's exact Mermaid source (`scratchpad check page`): with HTML labels
+    mermaid's SVG string does NOT load as an `<img>` (`rawLoads: false`); with
+    `htmlLabels: false` it loads, the `XMLSerializer` export loads, and the PNG copy
+    works; labels keep their line breaks. `Visuals.jsx`: `htmlLabels: false`,
+    `exportSvg()` for zoom and copy, an SVG cache keyed by theme + source.
+  - **Image viewer controls** moved from top-right (under Electron's overlay window
+    buttons) to a bottom-centre bar (`ImageViewer.jsx`).
+  - **Chat-switch flicker**: `Message.isFresh()` (only messages < 4 s old without a
+    saved id animate), the diagram cache (no placeholder on re-mount), and
+    `InlineImage` remembering natural sizes + sync decode for loaded images.
+  - **Composer drafts** (`webui/src/drafts.js`, `Composer.jsx`, `ChatView.jsx`):
+    per chat in localStorage; the new chat's in sessionStorage (cleared when the app
+    closes); restored on chat switch.
+  - **Coins**: `make_persona_portraits.py` normalises ink density inside the bust
+    (full ≤ 0.40, small 0.27; Caesar was 0.64, Seneca 0.46, others ~0.3); the small
+    variant no longer dilates dense portraits. Checked at 28 and 44 px.
+  - Tests: web `drafts.test.jsx` (3), `diagram.test.jsx` +2.
+- [x] **New chat missing from Chats** (owner report, same day): the optimistic
+  "Untitled session" row was dropped by `refreshSessions` 1.5 s later, because
+  `/api/sessions` lists only chats with a saved turn and the first user turn is saved
+  after prompt preparation (memory prefetch, the setup planner, MCP checks).
+  `webui/src/sessionList.js` `mergeSessions` (server rows win; pending rows the server
+  doesn't know stay; dropped after 10 min); `removeSession` also drops the local row.
+  Verified in the browser with `/api/sessions` forced empty: the chat stayed listed
+  across refreshes and the turn's end, and New chat → click it → back in the chat.
+  Tests: web `sessionList.test.js` (3). Web UI 142 passed.
+- [x] **Turn errors saved** (owner report, same day): errors were only published over
+  the WebSocket. `service.record_turn_error` stores the prompt (if the turn died before
+  saving it; secrets redacted; never twice) and the error as a `role="error"` turn
+  (`meta.error`); `recent_turns` and the FTS index already exclude non-user/assistant
+  roles, so errors never reach the model. The WS handler calls it before publishing
+  the error; `openSession` maps the role. Tests: `test_turn_errors.py` (4: service,
+  redaction, WS → history + sidebar, never in the model's context).
+  Verified in the browser (scratch, no key): failed first prompt → reload → open the
+  chat from the sidebar → prompt and error shown; a second failure in the same chat
+  stored without duplicate prompts.
+  - **Found while verifying:** a new chat's sent text was restored into the next new
+    chat (the home composer unmounted before its clear-draft effect). `Composer.submit`
+    clears the draft synchronously; web test added; re-verified (draft null, box empty).
+  - Python 1,686 passed, 3 skipped; web UI 143 passed.
+- [x] **Release 2.4.0 prepared**: `version.py`, `desktop/package.json` + lock,
+  `CHANGELOG.md` (one consolidated 2.4.0 entry: everything since 2.3.2, Phases
+  1–11), `THIRD_PARTY_NOTICES.md` (portrait provenance). Not tagged or pushed
+  (the owner runs the release).
+
 ### Phase 10 — Memory graph and its primitives — `[x]` 2026-11-26
 
 The owner: the Memory graph was "very absurd" — not built properly, Schema and Ranked
@@ -1404,6 +2078,262 @@ On the seed (20 facts) the old graph had **21 entities and 19 live edges**:
 - [ ] The functional-predicate list is fixed in code; `works_at` is deliberately left out
   (people can hold two jobs).
 
+### Phase 12 — Learning Room as a locked, hybrid teaching agent (Magister + Paedagogus) — `[~]` 2026-11-28
+Owner request (2026-11-28): the Learning Room's chat and images didn't follow the
+normal chat UI; lock the room to a dedicated, named agent like Setup mode; a
+behaviour tree (as in setup mode) that places visuals and spawns answer fields
+for every question type (descriptive, choose one, choose many, visual…) and
+reacts to the answer; more tools for teaching and for observing the learner;
+artifacts are the key; lock and improve the path chat too; a clear catalogue.
+Research basis: Google's LearnLM pedagogy framework (active learning, cognitive
+load, curiosity, adaptivity, metacognition) and the 2025 AI-tutor RCTs
+(guardrailed Socratic tutors help; answer-dumping hurts unassisted learning).
+Docs: `docs/LEARNING_ROOM.md` (design, research, generated tool catalogue).
+
+- [x] **Locked rooms** (`core/rooms.py` new; `core/agent.py`, `core/persona.py`).
+  The room agent is resolved from the SESSION, never the composer mode: module
+  thread → **Magister** (teacher), topic path chat → **Paedagogus** (path guide).
+  Own preamble, a scoped toolset, tool calls outside it refused, tool search off,
+  no skills catalogue. `Agent.rooms_enabled` switches it off for bare-agent tests.
+- [x] **Lesson behaviour tree** (`core/learning_tree.py` new) — ticks before the
+  model every turn: grades card answers itself (objective types), feedback /
+  re-teach branches (confident + wrong → misconception), one open question at a
+  time, hints never answers, a check after two teaching turns, a visual per
+  objective, off-topic redirect, mastery + confidence gate → `mark_module_complete`.
+  Path tree: build / reshape / preference / pace / depth / progress (live facts
+  from the learner model) / lesson redirect.
+- [x] **Learner model** (`core/learning_model.py` new): 9 question types with
+  normalisation + deterministic grading (partial credit for multi / ordering),
+  any type can be visual (image url or Mermaid), BKT mastery per objective,
+  Leitner spaced review, calibration, analytics, ranked next-step suggestions.
+- [x] **Storage** (`core/memory_rooms.py` new, mixed into `Database`): lessons,
+  questions, attempts, reviews, misconceptions; inline artifacts (`data` column);
+  topic meta (study pace). Topic delete cascades.
+- [x] **Tools** (`core/learning_room_tools.py` new, 16): ask_question, grade_answer,
+  give_hint, set_lesson_objectives, note_misconception, schedule_review,
+  learner_snapshot, suggest_next_step, make_flashcards, make_cheatsheet,
+  edit_module, set_topic_depth, set_study_pace, remove_teaching_preference,
+  path_overview (+ the existing plan/progress/preference tools).
+- [x] **Same chat UI**: lessons now stream live like every chat (the deferred,
+  typed-out replay is gone), same activity timeline; visuals land in place.
+  `test_learning_v2.py` updated to the new contract.
+- [x] **Web UI**: `QuestionCard` (all 9 types, visual figure, confidence rating,
+  hint, graded state restored on reload), flashcards + cheat-sheet blocks, answer
+  chips, the locked **Magister** chip in the composer and status bar, the lesson
+  strip (phase + per-objective mastery + suggestion chips), the dashboard's
+  **Learner insights** studio (accuracy, by type, calibration, mastery map, reviews
+  due, misconceptions, study shelf, toolkit), "Paedagogus · Path guide" button.
+  New emblems: Magister (codex), Paedagogus (milestone road).
+- [x] **API** (`server/rooms_api.py` new): `GET /api/rooms/catalog`,
+  `GET /api/learning/{id}/studio`, misconception resolve; session load carries
+  `room`, `questions` (answered / graded / expected) and `lesson`.
+- [x] **Verified live** (scratch instance, isolated data, no model key — seeded
+  state): dashboard studio, module chat with a graded choose-one card, a visual
+  ordering card with its Mermaid figure, answer chip, lesson strip, locked
+  Magister composer. Real `data/` and `~/.namma_agent` unchanged.
+- [x] **Round 2 — owner's live lesson on gpt-5.6-terra (2026-11-28)**, from the
+  exported chat (`Downloads/i-m-ready/chat.md`): after the first answer Magister
+  praised it, previewed the next idea and stopped (no new concept, no check); a
+  stray "⬇ Download diagram" line and a duplicate diagram appeared; mastery stayed
+  "0/4". Causes and fixes:
+  - the graded/to-grade notes said "move to the next point" / "don't ask another
+    question" → now every lesson turn is **teach one idea → visual → check**: a
+    right answer names the NEXT objective to teach now and end with
+    `ask_question` on it; a lucky pick (two options, mastery < 0.6) goes one step
+    deeper on the same objective with a different-type question
+    (`learning_tree._next_objective` / `_advance_step`);
+  - a one-shot **check nudge**: a Magister teaching turn about to end without
+    `ask_question` is told to check what it just taught, in the same turn
+    (`core/agent.py` `_CHECK_NUDGE`);
+  - the model drew an inline ```mermaid diagram, which the forced-visual guard
+    didn't count, so it rendered a duplicate PNG → inline fences now count as the
+    turn's visual (`has_inline_visual`, and in the lesson's visual count);
+  - surfaced media drop the tool's "· [⬇ Download …]" link (the image viewer
+    downloads; the caption / licence line stays) — all chats (`surface_media`);
+  - untagged questions are credited to the focus objective, and the lesson strip
+    shows partial mastery ("1/2 mastered · 1 in progress", filled tracks).
+  - **"I'm ready" button**: module intros carry a ```replies fence rendered as
+    buttons under the latest reply (older intros get the button from their text).
+  - **Project chats left the sidebar** (only on their project page).
+  - Tests: `test_learning_room.py` +7, `test_agent_loop.py` updated, web UI +3.
+    Verified live (scratch): intro buttons, sidebar without the project chat,
+    the partial-mastery strip.
+- [x] **Round 3 — owner's second live lesson (2026-11-28 ~11:00, gpt-5.6-terra)**,
+  diagnosed from the export plus the desktop app's `logs/namma_agent.log` and DB
+  (read-only):
+  - **A whole turn was lost.** Magister graded the answer, noted the misconception,
+    drew, got the check nudge, called `ask_question` — then had nothing to add and
+    returned an empty reply; the empty-response guard failed the turn ("empty twice"),
+    so nothing was saved though the learner had seen its cards. Fix: in a room turn an
+    empty closing reply after visible content is a normal end.
+  - **A fake card** (`q_weight_signed_retry`, never registered) typed by the model in
+    that turn → answers to it looped into "please submit in the card" replies. Fix:
+    model-typed ```question / ```replies blocks are stripped (`_room_text`); only
+    `ask_question` makes cards. Answers to unknown or already-answered cards get a
+    quiet one-line branch (`lesson.stale_answer`: no tools, no diagram, no nudge).
+  - **Card before the teaching text** when the model asked first and explained after.
+    Fix: question cards are held and placed at the END of the reply (live too).
+  - **A diagram forced onto a meta reply** ("Submit the answer in the question card").
+    Fix: forced visuals only on teaching branches.
+  - **"The question card is ready above" filler** — tool result + preamble now say the
+    card goes at the end; never mention it.
+  - **Stronger teaching** (`core/rooms.py` Magister contract; `learning_tree.format_hint`):
+    the tree picks the next check's format (rotation away from the last three types,
+    every third check a visual question) and suggests an interactive simulation after
+    several static diagrams; the contract adds turn shape (80–180 words, concrete
+    numbers before rules, worked example → faded practice, predict-before-reveal,
+    elaboration) and generous rubric grading (credit insights beyond the rubric).
+  - Tests: `test_learning_room.py` +5 (each failure replayed). Python 1,747 passed.
+- [x] **Round 4 — owner's third live lesson (2026-11-28 11:16–11:36, gpt-5.6-terra)**:
+  images on top of turns and repeated, a picture forced into every turn, questions
+  whose answer was in the text above them, the lesson looping over the same
+  objectives, and the confidence question needing a typed "yes" (twice).
+  - **Forced-visual guard ruled out in locked rooms** (`core/agent.py`): it drew
+    PNGs onto turns that needed none, including both confidence questions (log
+    11:32, 11:36). Legacy non-room path kept (tests run it with `rooms_enabled=False`).
+  - **Normal renderer**: `render_diagram` left Magister's and Paedagogus's toolsets;
+    lessons draw inline ```mermaid where the sentence introduces it (same renderer
+    as every chat), only when structure/flow is the point, never redrawing one
+    already shown. The "visual due" branch is gone from the tree.
+  - **Placement**: a photo/simulation produced before any text (the model called the
+    tool first) is placed after the first paragraph (`_settle_lead_media`), not
+    streamed at the top; question cards stay last.
+  - **No repetition**: after one pass the tree used to wrap round and re-TEACH every
+    objective with a new diagram. Already-taught objectives are now PRACTISED — one
+    harder application question, no re-explanation, no new picture.
+  - **No give-away questions**: `ask_question` refuses a check whose answer
+    (option or rubric) is essentially a sentence of the explanation just above it,
+    or a visual question re-attaching the picture already shown
+    (`learning_room_tools.give_away`; the turn's text reaches the tool via
+    `interactive.set_turn_text`). Visual questions bring their own figure. The check
+    nudge now keys off a card actually shown (a refused ask doesn't count).
+  - **Confidence buttons**: the gate question comes with *Yes, I'm confident* /
+    *Not yet — let's review* (`PlannerOutcome.after` → shown after the reply); the
+    gate asked inside a graded turn is recorded, so the first "yes" completes the
+    module; the gate turn has no question card and no diagram.
+  - Tests: `test_learning_room.py` +6, `test_learning_v2.py` legacy guard tests pinned
+    to the non-room path. Python 1,753 passed.
+- [x] **Side doubt desk — Interpres (2026-11-28, owner request)**: ask doubts about a
+  module without disturbing the main lesson chat.
+  - **Agent** (`core/rooms.py`): Interpres, a locked room agent for `kind="doubt"`
+    sessions; explains with examples and inline Mermaid; never quizzes, never
+    changes lesson state, never answers the open lesson question; module-scoped.
+  - **Lesson context** (owner follow-up: "the doubt chat should have the context of
+    what Magister is teaching"): `learning_tree.doubt_block` rebuilds on every doubt
+    turn — module scope + learner model + topic memory (running example) via
+    `learning_block`, the lesson state (objectives with mastery, the idea being
+    taught now, the open question), and `lesson_transcript`: Magister's explanations
+    with their diagrams, questions as "[asked …]", the learner's answers in words,
+    newest kept within a 7,000-character budget.
+  - **Planner** `plan_doubt`: records each real doubt (not "thanks") per module in
+    its own row (`<module>#doubts`, so it can't race the lesson state); Magister's
+    `learning_block` lists the recent doubts to address gaps.
+  - **Storage/API**: `memory_rooms.doubt_session / doubt_scope / add_doubt /
+    module_doubts`; topic delete removes the doubt chats;
+    `POST /api/learning/{topic}/module/{module}/doubts`; session load carries
+    `topic.module_id`.
+  - **UI**: "Ask a doubt" on the lesson strip opens the side panel on a new
+    **Doubts** tab (`components/rooms/DoubtChat.jsx`): its own thread, starter
+    doubts, stop, quick replies; the hook gained `hydrateSession` / `sendIn` /
+    `stopIn` (a side session never switches the viewed chat, never joins the
+    sidebar, never raises a "background task" notification). Emblem: a speech bubble
+    with a question mark.
+  - Tests: `test_learning_room.py` +6 (incl. the lesson-context test),
+    `doubts.test.jsx` 3. Python 1,759 passed; web UI 165 passed and builds.
+    Verified live (scratch): the button, the Doubts tab, a doubt running as
+    Interpres (`doubt.answer`) in its own thread while the lesson stayed idle.
+- [x] **Round 5 — refused question → raw block → regenerate (owner report 2026-11-28 12:14)**,
+  from the export and the desktop log: the give-away guard refused Magister's first
+  check (a red failed step), the second check (Omar) was asked, the owner regenerated;
+  the rewind deleted the reply but not the lesson's records, so the re-sent answer was
+  "already counted", the deleted reply's question stayed open but invisible, and the
+  typed answer "7100 surplus" couldn't be graded ("No answer is waiting").
+  - **Lesson rewinds with the chat**: every Magister turn snapshots the lesson state
+    first (`learning_lesson_history`); the truncate route (regenerate / edit) restores
+    the snapshot before the earliest deleted turn and removes the questions, answers
+    and misconceptions recorded after it; cards whose answer was removed are open
+    again (`memory_rooms.snapshot_lesson / rewind_learning / turn_created_at`).
+  - **Neutral refusal**: the give-away guard returns an OK step ("rewrite this check")
+    instead of a failure, so the learner sees no error while Magister rewrites.
+  - **Typed answers are graded**: a plain reply to the open question is graded like a
+    card answer (objective types by the app; written ones recorded for grade_answer);
+    doubts and requests ("what next?", "help") are not mistaken for answers.
+  - **"Ask the question again"** re-shows the real card (same id) after the reply.
+  - **No raw blocks**: a question spec typed into any ```json block is stripped.
+  - Tests: `test_learning_room.py` +5 (the regenerate scenario end to end through the
+    truncate API). Python 1,777 passed.
+- [ ] **Not run against a live model by the agent** (no key for this task): the model's
+  use of the new tools and planner notes is covered by scripted-model tests and
+  the owner's one live lesson above.
+- [ ] Desktop shell not rebuilt/packaged with these changes.
+
+### Phase 13 — Projects as a locked coding agent (Faber + Mensor + crew) — `[~]` 2026-11-28
+Owner request (2026-11-28): lock project chats to a named coding agent, reverse
+engineer opencode with the REA tools and replicate its working process on Namma's
+infrastructure, sub-agent personas, UI that supports really using a coding agent,
+a tool catalogue. Docs: `docs/PROJECTS_AGENT.md` (incl. the RE findings).
+
+- [x] **Reverse engineering** (REA): opencode 1.18.25 (MIT, installed here) is a
+  Bun single-file exe. No native REA provider is configured on Windows, so the
+  embedded JS bundle was carved out and analysed with REA's JavaScript analyzer
+  (149k AST nodes). Inventory: tools bash / edit / write / read / glob / grep /
+  question / skill / todowrite / webfetch / websearch / task / lsp; permission keys
+  incl. `external_directory`, `doom_loop`; sub-agents get `todowrite`/`task` denied;
+  `/init` (AGENTS.md) and `/review`. Rebuilt, not copied.
+- [x] **Agents** (`core/rooms.py`): **Faber** (Build) and **Mensor** (Plan,
+  read-only) per project chat; the composer's Build/Plan switch (Tab toggles).
+  **Crew** personas dispatched via the delegation runtime: Explorator, Censor,
+  Probator, Scriptor (`core/delegation.persona_manner` resolves them).
+- [x] **Coding tools** (`core/coding_tools.py` new, 14): code_tree, code_glob,
+  code_grep (ripgrep when present), code_read, code_edit (exact + unique,
+  read-before-edit, stale-file check), code_write, code_bash, code_check
+  (configured or detected test / lint / types), git_status, git_diff, git_commit,
+  project_instructions (AGENTS.md / CLAUDE.md + stack), save_plan, dispatch_crew.
+  Paths confined to the workspace; every write in a per-chat change log with diff
+  + revert.
+- [x] **Build planner** (`core/coding_tree.py` new): no workspace → ask; `/undo`
+  done by the app itself; `/init`, `/review`, `/test`, `/diff` procedures; failing
+  checks + "fix" → failures in the note; unverified edits → verify reminder;
+  off-topic redirect; Mensor: plan-only + "switch to Build".
+- [x] **Project data**: `projects.workspace` + `projects.agent` (check commands,
+  last plan); AGENTS.md loaded into Faber's prompt.
+- [x] **Web UI**: project page **Coding agent** panel (workspace, stack, git,
+  AGENTS.md, Generate AGENTS.md / Review / Run checks, check commands, last plan,
+  toolkit); in chat the **Changes** panel (files, +/− counts, coloured diff,
+  Revert, checks passing/failing); project slash commands; code-folder field in
+  the new-project dialog. Emblems: Faber (hammer), Mensor (groma).
+- [x] **API**: `GET/POST /api/projects/{id}/agent`, `GET /api/sessions/{sid}/changes`,
+  `POST …/changes/revert`.
+- [x] **Verified live** (scratch): coding-agent panel with detection, a project
+  chat with two recorded changes, diff + Revert, Build/Plan switch, status bar
+  "Faber · Build".
+- [ ] Not run against a live model; `doom_loop`-style repeat-call guard and LSP
+  diagnostics (opencode has both) not built yet.
+- [ ] "Generate AGENTS.md / Review / Run checks" start the turn with
+  `sendToSession`, so the command's own prompt bubble appears after a reload, not
+  instantly.
+
+### Room routing banners (normal chats) — part of Phases 12–13 — `[x]` 2026-11-28
+- [x] `core/routing.py` new: a deterministic score over the message + the last 3
+  user turns (behaviour, not one keyword) → `route_suggestion` once per chat per
+  room → a banner (`RouteBanner`) pointing at the Learning Room (Magister) or
+  Projects (Faber), with the topic / project name carried over (`?suggest=`,
+  `?new=`). Verified live over the WebSocket and in the browser.
+
+### Phase 14 — winget one-line install — `[~]` 2026-11-28
+Goal: `winget install SanthoshReddy352.NammaAgent` installs the desktop app.
+- [x] `installers/winget/generate.py` (Phase 5, for the old Python installer) gains
+  `--target desktop` (default): the NSIS setup `NammaAgentSetup-<ver>.exe`,
+  `InstallerType: nullsoft`, per user, `namma` protocol; `--target installer`
+  keeps the old flow. README updated.
+- [x] Tests (`test_winget.py`, 4): both targets, hash + URL, and a real
+  `winget validate` run (passes on this machine).
+- [!] **Submission needs the owner:** publish the 2.4.0+ GitHub release with
+  `NammaAgentSetup-<ver>.exe` (the latest release, v2.3.2, only has the old
+  `NammaAgentInstaller`), run `python installers/winget/generate.py`, test with
+  `winget install --manifest …`, then open the PR to microsoft/winget-pkgs
+  (outward action — not done by the agent).
+
 ---
 
 ## 4. UI/UX plan
@@ -1500,7 +2430,8 @@ background, reduced-motion support.
 | BUG-15 | Low | `self_knowledge.md` stale ("FRIDAY", wrong tools, wrong default model) | `namma_agent/self_knowledge.md` | `[x]` fixed 2026-11-25: rewritten, and `about_namma` now generates the live sections |
 | BUG-16 | Low | A pending approval blocks a worker thread for up to 300 s on the WebSocket path | `server/api.py` | `[ ]` Phase 4 |
 | BUG-19 | Critical | **Stop didn't stop.** Owner report: "it shows stopped in the UI but the model works and completes the whole task; an immediate new prompt runs two things at once in the same chat." Causes: Stop was only checked between agent steps (an in-flight model call and every tool in the step ran to completion); tokens kept streaming; running shell commands weren't killed; a pending approval held the turn for up to 300 s; the WebSocket server ran same-chat turns concurrently, and the older turn's cleanup deleted the newer turn's cancel flag | `core/agent.py`, `core/shell_session.py`, `tools/shell.py`, `server/api.py` | `[x]` fixed 2026-11-25. Model calls abort within ~0.2 s; tokens are dropped after Stop; remaining tools in the batch are skipped; shell commands are killed; approval waits release; same-chat turns run one at a time (a new prompt waits for the stopped turn to wind down). See `test_stop_turn.py` (6); the WebSocket test fails on the old code. **Known limit:** a blocked HTTP read can't be killed, so the abandoned model call may finish in the background (output discarded; provider tokens still billed). The UI goes idle on click with no "stopping…" state yet (Phase 4). |
-| BUG-17 | Medium | Observed live 2026-11-25: the WhatsApp QR channel (whatsmeow) is rejected as "Client outdated (405)" | `comms/` WhatsApp QR bridge | `[ ]` Needs a whatsmeow client update; triage in Phase 5 |
+| BUG-17 | Medium | Observed live 2026-11-25: the WhatsApp QR channel (whatsmeow) is rejected as "Client outdated (405)" | `comms/` WhatsApp QR bridge | `[x]` fixed 2026-11-27: neonize 0.12.4 (+ protobuf 7.36) pinned; a real QR verified from WhatsApp's servers; the panel flags an outdated library |
+| BUG-20 | High | Owner report 2026-11-28: send a prompt, Stop, edit the prompt and resend → the new turn showed no thinking steps, todos or sub-agents (regenerate could hit it too). Cause: the stopped turn's late `turn_result` reset the chat to idle (hiding the live timeline and plan) and stamped the deleted prompt's id onto the new message (hiding its sub-agent runs); server-side the rewound turn could still save an orphan reply after the new prompt | `server/api.py`, `webui/src/api.js`, `core/agent.py` | `[x]` fixed 2026-11-28: every turn carries a client `turn_ref` on all its events; stale events are dropped (a queued prompt's predecessor still finalizes its own bubble); a stopped turn whose prompt was rewound saves no reply (`test_turn_ref.py` 5, `turnRef.test.js` 5). Regenerate keeps the prompt (checked) |
 | BUG-18 | Low | Observed live 2026-11-25: Telegram sends at startup return HTTP 403 (bot blocked or wrong chat id in the local config) | `comms/telegram.py` / local config | `[ ]` Check the owner's bot/chat config; surface a clear error in the Messaging tab |
 
 ---
@@ -1509,6 +2440,28 @@ background, reduced-motion support.
 
 | Date | Decision | Why |
 |---|---|---|
+| 2026-11-28 | **Native Android in Kotlin + Jetpack Compose, not a PWA or cross-platform kit** | Owner asked for a native, smooth app. Compose gives Material You, real accessibility semantics, the platform's own speech engines and background work; the app stays a thin client of the agent's existing API. |
+| 2026-11-28 | **Per-device keys + one-time pairing codes instead of sharing the master token** | Each phone/desktop can be revoked alone; only a hash is stored; codes are single-use, 10 minutes, rate-limited. Proxied requests count as remote so a reverse proxy can't make everyone "local". |
+| 2026-11-28 | **No Firebase push; an app inbox polled every 15 minutes + live socket while open** | FCM needs a Google project and a server credential per install — wrong for a self-hosted agent. The inbox reuses the comms fan-out, so routines and watchers reach the phone with no new server dependency. |
+| 2026-11-28 | **`segno` (pure Python, no deps) as an optional dependency** | Pairing QRs for Settings → Devices, Telegram `/pair` and the terminal. Without it pairing still works by code. |
+| 2026-11-28 | **Android app dependencies: OkHttp, kotlinx.serialization, Coil, zxing-android-embedded, WorkManager, DataStore** | Mainstream, small, maintained; the Markdown renderer is hand-written so question cards and authenticated images are native. |
+| 2026-11-28 | **`namma serve --lan/--tunnel` force device keys for every remote caller** | Testing from source must never expose an open agent to the internet in the minutes before the phone is paired. |
+| 2026-11-28 | **Phone access from the desktop app is a second in-process listener, not rebinding the engine** | The desktop engine stays on 127.0.0.1 (nothing changes for users who never link a phone); the opt-in LAN listener forces device keys, so turning it on never exposes an open agent. |
+| 2026-11-28 | **Android uses the desktop's own fonts, icons and art (Cinzel, Gelasio, JetBrains Mono, Tabler, coin masks)** | Owner wanted the desktop's look exactly. Gelasio is the OFL metric twin of Georgia, which the desktop uses but can't be bundled. |
+| 2026-11-29 | **Hosted-agent mode connects over SSH, not a public HTTPS address** | Owner found the public-URL step pointless. A VPS is always reachable by SSH; a port forward needs no open ports, domain or certificate, and is encrypted. Pairing over SSH keeps a per-device key even with a master token. HTTPS stays optional, for phones away from home without the desktop. |
+| 2026-11-29 | **The agent can run on the phone itself, answering the app's own API in-process** | Owner asked for no-desktop/no-VPS use. The brain is an API call, so the phone can make it; reusing the REST + event contract keeps one chat UI. Phone tools are intents and an app-private workspace, not a shell — what an Android app can safely do. |
+| 2026-11-29 | **A hosted profile is kept until the server refuses the login** | Owner: reconfigure only when SSH/server login fails. Network trouble retries on its own; switching modes never forgets the profile. |
+| 2026-11-29 | **One agent, several routes (SSH, public URL, LAN), last-good first** | The device key works on every address of the same server, so the clients fail over between them instead of asking the user. |
+| 2026-11-29 | **Phones reach a hosted agent through the desktop's relay, each with its own server key** | Matches the owner's model (phone → desktop → host). The relay adds no credentials and marks requests forwarded, so the server never treats a phone as local. |
+| 2026-11-29 | **Pairing QRs are web links (`/pair#code=`), drawn by the client** | A `namma://` QR does nothing in most camera apps; client-side drawing removes the `segno` dependency from the QR path. |
+| 2026-11-29 | **Android draws maths/diagrams with the web UI's KaTeX and mermaid in passive WebViews** | Same output as the desktop; passive views never steal the scroll; simple inline maths stays native. +2.3 MB APK. |
+| 2026-11-28 | **No perpetual animations on Android** | The backdrop drift cost ~26% CPU on the emulator; the ink pulse runs only while a turn is busy. |
+| 2026-11-27 | **A deterministic decision layer (`core/reflexes.py`) makes the calls that have one right answer** | Prompt rules failed live (Agent mode asked for a token in chat; the last todo stayed running). Rules with a clear trigger that fail harmlessly and show in the timeline are cheaper and more reliable than more prompt text. Research: `docs/DECISION_LAYER.md`. |
+| 2026-11-27 | **neonize >= 0.12.4 and protobuf >= 7.36** | Older neonize bundles a whatsmeow that WhatsApp rejects (405), so the QR link never worked; 0.12.4's generated code needs protobuf 7.36. |
+| 2026-11-27 | **WhatsApp inbound is scoped to one number on both backends** | The Cloud webhook obeyed anyone who messaged the business number, and an empty QR recipient meant "anyone". The default is now you (the linked account / `NAMMA_WHATSAPP_TO`). |
+| 2026-11-27 | **Setup is a hybrid: a behaviour tree in front of the model** | Owner's choice: the fixed steps (secure field, add a catalogue server, read its status) and the scope are decided by the tree; the model still writes the replies and covers what the tree doesn't foresee. No extra model calls; per-step tool narrowing makes the call cheaper. |
+| 2026-11-27 | **A watermarked stock image is not shipped** (Caesar portrait) | The first `julius.jpg` was an iStock preview and was skipped; the owner supplied an unwatermarked engraving the same day. |
+| 2026-11-27 | **Release as 2.4.0** (minor) | New features and a new desktop shell, but no breaking change: config migrates automatically and old installs update in place. |
 | 2026-11-26 | **`web-haptics` 0.0.6 (MIT) as a web UI dependency** | The owner asked for Hermes Agent's exact click sounds. Hermes gets them from this library (its debug mode plays audible clicks on desktop), so porting Hermes' intents onto it reproduces them; a hand-written synth didn't match. About 6 KB, no transitive dependencies. |
 | 2026-11-26 | **Electron fuses on in release builds** (no RunAsNode, NODE_OPTIONS or `--inspect`; asar-only with integrity) | A shipped Electron binary with those fuses on can be driven as a plain Node runtime or debugger by anything that can launch it. Nothing in the app uses them; dev runs aren't fused. |
 | 2026-11-26 | **Setup mode opens the secure field itself when the model doesn't** | Models (gpt-4o here) keep saying "paste your token" in chat instead of calling `request_secret`, which puts secrets in the transcript. The guard only fires in setup mode, for a preset the request names whose required secret is unset. |
@@ -1535,6 +2488,11 @@ background, reduced-motion support.
 | 2026-11-25 | The date and memory prefetch ride the newest user message, not the system prompt | Keeps the system prompt + tools byte-identical per chat, so they're served from the prompt cache |
 | 2026-11-25 | **One user config in the data dir (`data/user_config.yaml`) replaces `config.local.yaml`**; the base `config.yaml` is never rewritten | Owner decision. `config.yaml` is git-tracked and shipped by the installers/updater, so personal settings there would show in `git diff` and clash with updates. The data dir already holds the user's state (DB, vault) and survives updates and image rebuilds; no `ruamel.yaml` dependency |
 | 2026-11-25 | **Delegation fan-out is capped per call (3 at once), with depth bounding the tree (orchestrator once, then leaves)**, rather than one global pool | A shared pool deadlocks when orchestrators hold slots while waiting on their children; per-call caps plus depth 2 bound the total at 1 + 3 + 9 |
+| 2026-11-28 | Learning Room and project chats are locked rooms: the agent is resolved from the session, not the composer mode | Same reason as Setup mode's lock — a lesson or a coding chat must not be answered by the general agent; the room's tools and behaviour tree only make sense there |
+| 2026-11-28 | Objective answers are graded by the app, not the model; the model gets the verdict | Guardrailed tutors beat answer-giving ones in the 2025 RCTs; a model grading its own question drifts |
+| 2026-11-28 | Lessons stream live (the deferred replay is removed) | Owner: the Learning Room must use the same chat UI; visuals already land in place as each render finishes |
+| 2026-11-28 | Faber's coding tools are new, workspace-confined tools (not the general file tools) | Read-before-edit, unique-snippet edits, a per-chat change log with revert and project check commands need their own contract; opencode's inventory was the reference (reverse-engineered, not copied) |
+| 2026-11-28 | winget: extend the existing generator with a desktop (NSIS) target, keep the package id `SanthoshReddy352.NammaAgent` | One generator, continuity with Phase 5; the desktop setup is what users should get |
 | 2026-11-25 | Sub-agent runs are persisted in SQLite (`subagent_runs`); the JSON background store is imported once and retired | One store for delegate and background runs, queryable by chat for the UI, and interrupted runs are found at boot |
 | 2026-11-25 | Process-wide `Broadcaster` for events that outlive a turn | A background run finishes after its turn's WebSocket sink is gone; every connected UI subscribes instead |
 | 2026-11-25 | Settings secrets go to the vault; `.env` keeps non-secrets | The vault already existed; a stale `.env` copy is removed so it can't shadow the vault |
@@ -1651,6 +2609,78 @@ From `STAND_OUT.md`:
 
 ## 10. Change log
 
+- **2026-11-29 (release prep):** CHANGELOG — this session's work (on-device agent, sub-agents + workspace sheet on Android, read-aloud, hosted reconnect + routes, live-turn restore, diagram fixes, step-limit settings, memory-graph Fit, Groq reasoning fix) merged into the **2.4.0** section, dated 2026-11-29 (version.py already 2.4.0). Owner's test VPS wiped to stock Ubuntu on request: Namma Agent, Ollama, Node.js/NodeSource, pip/venv, swap file and caches removed (verified: no services, users, packages or files left; 3.8 GB used, was 9.1 GB).
+- **2026-11-29 (Phase 8 round 8):** phone diagrams no longer make the chat jump while loading — box height fixed before drawing (estimate from the code, drawing scaled to fit; real height saved for later opens); WebView sizes reported only after drawing. Android 58.
+- **2026-11-29 (Phase 8 round 7):** Android memory-graph Fit button fixed (`fitView`, fits the shown types); sub-agent step limit setting — `delegation.max_steps` on desktop/server (web + phone Settings → Behavior) and on-device step / sub-agent step limits (were hard-coded 16/8). Python 1,848 passed, 3 skipped; web 181; Android 55.
+- **2026-11-29 (Phase 8 round 6):** a running turn survives leaving the chat — server `LiveTurns` snapshot (`live` on GET /api/sessions/{id}) + on-device `DeviceLive`, restored by web `restoreLiveTurn` and Android `restoreLive` (thinking, steps, approvals, plan); Android workspace sheet (Runs/Plan/Files/Preview per prompt, the desktop side pane's data); dock shows the current prompt only; Groq `reasoning_content` echo repair in openai_compat. Verified live on web + emulator (on-device and desktop-linked). Python 1,847 passed, 3 skipped; web 179; Android 50.
+- **2026-11-29 (Phase 8 round 5):** diagrams redraw after streaming (no stuck mermaid "bomb"), failed diagrams reported + label-quote retry (phone and desktop); token budget on phone replies and sub-agents; phone learning chats no longer listed as plain chats on the desktop (`session_started.kind`); on-device agent matches the desktop (OpenAI parameter rules + repair, temperature/cap, Thinking, core.yaml persona and prompt blocks, <context> date). Python 1,844 passed, 3 skipped; web 177; Android 45.
+- **2026-11-29 (Android read-aloud rebuilt):** `voice/SpeechText.kt` (Markdown → speech, per-script language, streaming cutter) + `voice/ReadAloud.kt` (one warm engine, best/picked voice, per-language voices, speed/pitch, pause/resume/skip, audio focus); auto-read while streaming; player bar; Settings → Voice; chat list follows new messages. Android 38 tests; verified on the emulator with Google TTS.
+- **2026-11-29 (Phase 8 round 4 — sub-agents on Android, real default model, hosted reconnect + routes, on-device agent):**
+  - Android sub-agent strip; `/api/config` reports the active model (no more "big-pickle"); desktop keeps the hosted profile, retries instead of re-setup, fails over between SSH / public / LAN routes; phones learn and fail over between an agent's addresses; the agent runs on the phone (`device/`: LLM clients, phone tools, sub-agents, SQLite).
+  - Python 1,843 passed, 3 skipped; web 171; desktop 29; Android 27. Live: on-device agent on the emulator with a real model (Groq via a localhost key proxy), desktop hosted mode against the VPS (connect, switch, reconnect, reconfigure, forget); 10 fixes from what those runs showed.
+- **2026-11-29 (Phase 8 round 3 — hosted-agent mode, working QR, data truth, maths/diagrams, memory graph):**
+  - Desktop *This computer* / *Hosted agent* modes; hosted over SSH (`desktop/src/ssh.js`) or address + code; phone relay (`desktop/src/relay.js`); `namma devices pair --json`.
+  - QR web links + `/pair` page, client-drawn QR, ANSI terminal QR, scanner reads inverted codes; `key_set`/`version` sent; `test_mobile_contract.py`.
+  - Android: desktop launcher icon, dark-text fix, smooth coins, anchored menus, KaTeX/mermaid, answer bubble, Memory graph.
+  - Python 1,838 passed, 3 skipped; web 171; desktop 23; Android tests pass. Live-verified on the emulator, in the real Electron app, and over SSH against the owner's Oracle VPS (wiped and reinstalled); the owner's phone paired through the relay.
+  - Android tables are a real grid (aligned columns, fit to screen, maths in cells); `TableTest`.
+
+- **2026-11-28 (Phase 8 follow-up — desktop look on Android, full settings, setup mode, working QR):**
+  - Allow phones on this Wi-Fi / Share over the internet from Settings → Devices (`core/lan.py`, `/api/gateway/lan`, `/api/gateway/tunnel`), UDP discovery, no more address-less QRs.
+  - Android restyled with the desktop's tokens, themes, fonts, Tabler icons, emblems, coins and painted-paper backdrop; Setup mode; every settings section; first-run setup screen.
+  - Emulator on D: (API 36), verified live against a scratch agent; four device-only bugs fixed.
+  - Python 1,805 passed, 3 skipped; web 169; Android unit + 12 screen tests pass. Real phone and GitHub Actions still not run.
+
+- **2026-11-28 (Phase 8 — multi-device: gateway, Android app, Telegram revamp):**
+  - Linked devices with per-device keys and one-time pairing codes (`core/devices.py`, `server/gateway_api.py`), app inbox channel, Settings → Devices, `namma devices`, `namma serve --lan/--tunnel`.
+  - Native Android app (`mobile/android/`): capsule bottom bar, all features, native STT/TTS, pairing by QR, background notifications; release APK job in `release.yml`, Android CI job.
+  - Telegram and every chat channel: projects, Learning Room with tap-to-answer, personas, memory, routines, pairing, export, live status, optional approvals (`comms/actions.py`, `comms/rich.py`).
+  - Desktop remote mode (`desktop/src/remote.js`, connect page, tray switch).
+  - Python 1,801 passed, 3 skipped; web 168; desktop shell 19; Android unit + screen tests pass; ruff clean. Not yet run on a real phone (no emulator image here) or on GitHub Actions.
+
+- **2026-11-28 (Phase 12 round 5 — regenerate in a lesson):**
+  - Regenerate / edit now rewinds the lesson with the chat (lesson snapshots; deleted turns' questions, answers and misconceptions removed; cards reopened).
+  - A refused give-away check is a neutral retry, typed answers to the open question are graded, "ask the question again" re-shows the real card, question JSON in code blocks is stripped.
+  - Python 1,777 passed, 3 skipped; ruff clean.
+
+- **2026-11-28 (Learning Room doubt desk):**
+  - "Ask a doubt" opens a side Doubts tab: a per-module chat with Interpres, which reads the live lesson (Magister's explanations and diagrams, objectives, the open question, the learner's answers) and answers without interrupting it; doubts flow back to Magister.
+  - Python 1,759 passed, 3 skipped; ruff clean; web UI 165 passed and builds. Verified live on a scratch instance.
+
+- **2026-11-28 (Phase 12 round 4 — owner's third live lesson):**
+  - Forced-visual guard ruled out in the Learning Room; lessons draw inline Mermaid (normal renderer) only where a picture helps, never redrawn; early photos/simulations settle after the first paragraph.
+  - Already-taught objectives are practised, not re-taught; give-away questions (answer written just above) and re-attached pictures are refused; confidence question has Yes / Not yet buttons and the first "yes" counts.
+  - Python 1,753 passed, 3 skipped; ruff clean.
+
+- **2026-11-28 (Phase 12 round 3 — owner's second live lesson):**
+  - A lesson turn no longer fails when Magister ends silently after asking its card (the lost-turn bug); model-typed cards are stripped and stale-card answers get a quiet reply; cards always land after the teaching text; no forced diagrams on meta replies.
+  - Stronger teaching: the behaviour tree rotates question formats (every third a visual question) and suggests simulations; Magister's contract adds turn shape, worked examples, predict-before-reveal and generous rubric grading.
+  - Python 1,747 passed, 3 skipped; ruff clean; web UI 162 passed and builds.
+
+- **2026-11-28 (Phase 12 round 2 — owner's live lesson):**
+  - Lessons now run teach → visual → check every turn (next objective named after a right answer; one-shot nudge when a turn ends without `ask_question`); inline Mermaid counts as the visual (no duplicate PNG); media replies drop the "⬇ Download" link; untagged checks credit the focus objective; partial mastery in the lesson strip.
+  - "I'm ready" quick-reply buttons on module intros; project chats no longer listed in the sidebar.
+  - Python 1,742 passed, 3 skipped; ruff clean; web UI 162 passed and builds. Verified live on a scratch instance.
+
+- **2026-11-28 (Phases 12–14 + BUG-20):**
+  - BUG-20 fixed: stop → edit / regenerate no longer loses the new turn's thinking, todos and sub-agents (`turn_ref` on every turn event; rewound turns save no orphan reply).
+  - Phase 12: Learning Room locked to Magister (modules) and Paedagogus (path chat); lesson + path behaviour trees; learner model (9 question types incl. visual, app-side grading, BKT, Leitner, calibration); 16 new tools; question cards, flashcards, cheat sheets, lesson strip, Learner insights studio; lessons stream live like every chat.
+  - Phase 13: Projects locked to Faber (Build) / Mensor (Plan) with crew sub-agents (Explorator, Censor, Probator, Scriptor); 14 workspace-confined coding tools with change log + revert; build planner (/undo, /init, /review, /test, /diff); Coding agent panel and in-chat Changes panel. opencode 1.18.25 reverse-engineered with REA for the reference inventory.
+  - Room routing banners in normal chats (learning → Learning Room, project work → Projects).
+  - Phase 14: winget desktop target (`installers/winget/generate.py --target desktop`), validated with `winget validate`; submission waits on the 2.4.0 release.
+  - Docs: `docs/LEARNING_ROOM.md`, `docs/PROJECTS_AGENT.md` (generated tool catalogues), mkdocs nav.
+  - Python 1,735 passed, 3 skipped; ruff clean; web UI 159 passed and builds. Verified live on an isolated scratch instance (no model key: seeded state only).
+
+- **2026-11-27 (Phase 11 — owner follow-ups, release 2.4.0 prepared):**
+  - Desktop: dev toasts no longer turn into "Electron" (fixed AUMID + toast CLSID per build on its own shortcut); tray icon and app icon drawn by one renderer.
+  - Decision layer: the secure-field reflex (Agent + Setup, history follow-ups) and the plan-closing reflex; paused todo icon when idle; `docs/DECISION_LAYER.md`.
+  - WhatsApp redesign: QR/pairing-code state machine on neonize 0.12.4 (BUG-17 fixed), Cloud API verify/test/scoped webhooks, one panel.
+  - Onboarding only on a first run; chat home after an update. Personas: sub-agent personas with the full system prompt in Runs, an explainer, portraits from the owner's images (Caesar pending a licensed image).
+  - One live turn on gpt-5.6-terra (personas delegated, reflex opened the field). Version 2.4.0 and the changelog prepared.
+  - Round 2: the setup planner (behaviour tree + model, locked Setup scope), per-prompt Runs/Plan/Files with jump-to-prompt, a resizable side panel, automatic delegation for big work, Caesar's portrait. Live: 3 Setup turns on gpt-5.6-terra.
+  - Round 4: diagram zoom/copy (plain SVG labels, XMLSerializer), viewer controls clear of the window buttons, no chat-switch flicker, per-chat composer drafts, density-normalised coins.
+  - Round 3: run review verified (parallel-result display bug and 6K report clipping fixed; extraction and evidence rules improved), any-MCP setup + 33-preset catalogue, Security secret form, Markdown sub-agent reports with stats, diagram toolbar, desktop spell-check menu. Live: DeepWiki and Context7 connected.
+  - Python 1,682 passed, 3 skipped; ruff clean; web UI 134 passed and builds; desktop shell 13 passed.
 - **2026-11-26 (Phase 9 complete, branch `phase9-complete`):**
   - CI: an explicit ruff rule set, clean under ruff 0.17, with the CI pin removed. Fixed the Linux import case (`TitleBar.jsx`), Windows Engram ordering ties (`created_at` then `rowid`; the Windows clock ticks ~15.6 ms) and an installer test that needed Ollama.
   - W1 slice 7: dark-mode coin logo, a solid home logo, no Imperium laurel, Hermes Agent's click sounds (`web-haptics`), update progress in the banner and About, the sidebar toggle, side-panel tabs on their own row.

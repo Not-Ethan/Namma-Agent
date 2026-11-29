@@ -1,37 +1,18 @@
 import { useEffect, useState } from "react";
 import { IconPlus } from "@tabler/icons-react";
 import { fetchPersonas, setPersona } from "../../api.js";
+import PersonaPortrait from "../PersonaPortrait.jsx";
 
 // Phase 9 W1: the sidebar's profile rail (Hermes layout). One round avatar per
 // persona; the active one is ringed. Click to switch who answers; "+" opens
 // Settings → Persona. Collapsed sidebars show just the active avatar.
-// W4: personas with a `portrait` (the Roman coins) show it; others get a
-// monogram in one of the chart tokens, picked by its id.
-const TONES = ["--chart-1", "--chart-2", "--chart-3", "--chart-5", "--chart-6", "--chart-7"];
-
-export function personaTone(id = "") {
-  let h = 0;
-  for (const ch of String(id)) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
-  return TONES[h % TONES.length];
-}
-
-export function monogram(name = "") {
-  const words = String(name).trim().split(/\s+/).filter(Boolean);
-  if (!words.length) return "?";
-  return (words.length === 1 ? words[0].slice(0, 2) : words[0][0] + words[1][0]).toUpperCase();
-}
+// Portraits (2026-11-27): PersonaPortrait draws each persona like the home
+// logo, a solid coin with a theme-tinted engraving; the default persona is the
+// logo itself.
+export { monogram, personaTone } from "../PersonaPortrait.jsx";
 
 export function Avatar({ persona, size = 28, active = false }) {
-  const tone = personaTone(persona.id);
-  return persona.portrait ? (
-    <img src={persona.portrait} alt="" width={size} height={size}
-         className={`rounded-full object-cover ${active ? "ring-2 ring-accent ring-offset-2 ring-offset-surface-sunken" : ""}`} />
-  ) : (
-    <span aria-hidden="true" style={{ width: size, height: size, backgroundColor: `rgb(var(${tone}) / 0.16)`, color: `rgb(var(${tone}))` }}
-          className={`grid place-items-center rounded-full text-2xs font-semibold tracking-wide ${active ? "ring-2 ring-accent ring-offset-2 ring-offset-surface-sunken" : ""}`}>
-      {monogram(persona.name)}
-    </span>
-  );
+  return <PersonaPortrait persona={persona} size={size} active={active} />;
 }
 
 export default function ProfileRail({ expanded = true, onManage }) {
@@ -53,7 +34,11 @@ export default function ProfileRail({ expanded = true, onManage }) {
     try {
       const r = await setPersona(id);
       if (r && r.ok === false) setActive(prev);
-      else window.dispatchEvent(new CustomEvent("namma-personas-changed"));
+      else {
+        const p = list.find((x) => x.id === id);
+        window.dispatchEvent(new CustomEvent("namma-personas-changed",
+          { detail: { switched: id, name: p ? `${p.name}${p.title ? `, ${p.title}` : ""}` : id } }));
+      }
     } catch { setActive(prev); }
     setBusy("");
   }

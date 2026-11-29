@@ -1,0 +1,656 @@
+package com.namma.agent.device
+
+import android.content.Context
+import android.os.Build
+import com.namma.agent.BuildConfig
+import com.namma.agent.data.JsonCodec
+import com.namma.agent.data.TokenVault
+import com.namma.agent.data.arr
+import com.namma.agent.data.b
+import com.namma.agent.data.jsonOf
+import com.namma.agent.data.l
+import com.namma.agent.data.o
+import com.namma.agent.data.obj
+import com.namma.agent.data.objs
+import com.namma.agent.data.s
+import com.namma.agent.data.strings
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import java.time.Instant
+import java.time.ZonedDateTime
+import java.time.format.DateTimeFormatter
+import java.util.UUID
+import java.util.Collections
+import java.util.concurrent.ConcurrentHashMap
+
+/** Seals API keys at rest. The app uses the Android Keystore; tests swap in a stand-in. */
+interface Sealer {
+    fun seal(plain: String): String
+    fun open(sealed: String): String
+}
+
+object KeystoreSealer : Sealer {
+    override fun seal(plain: String) = TokenVault.seal(plain)
+    override fun open(sealed: String) = TokenVault.open(sealed)
+}
+
+/**
+ * The agent running on the phone itself — no desktop app and no VPS behind it.
+ *
+ * Same shape as the server's agent loop (core/agent.py): generate → run the
+ * tools the model asked for → loop → final answer, streaming as it goes. It
+ * publishes the server's own event stream (session_started, token, tool_started,
+ * tool_finished, approval_request, todo_updated, subagent, turn_result, error),
+ * so the chat screen works the same whichever agent it's talking to.
+ *
+ * What differs is the toolset ([PhoneTools]): phone tools instead of a shell and
+ * the computer's file system.
+ */
+class DeviceAgent(
+    private val context: Context,
+    dbName: String? = "device_agent.db",
+    private val sealer: Sealer = KeystoreSealer,
+    private val llm: LlmClient = LlmClient(),
+) {
+    val db = DeviceDb(context, dbName)
+    val tools = PhoneTools(context, db)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val _events = MutableSharedFlow<JsonObject>(extraBufferCapacity = 1024)
+    val events: SharedFlow<JsonObject> = _events
+
+    private val turnJobs = ConcurrentHashMap<String, Job>()
+    private val sessionLocks = ConcurrentHashMap<String, Mutex>()
+    private val approvals = ConcurrentHashMap<String, CompletableDeferred<Pair<Boolean, String>>>()
+    private val allowedForSession = ConcurrentHashMap<String, MutableSet<String>>()
+    /** Stop flags for live sub-agents (checked between steps; stopping one never aborts the parent turn). */
+    private val runStops = ConcurrentHashMap<String, java.util.concurrent.atomic.AtomicBoolean>()
+    private val todos = ConcurrentHashMap<String, List<JsonObject>>()
+
+    /** Each running turn's progress so far (for reopening a chat mid-turn). */
+    private val live = DeviceLive()
+    /** The saved id of the prompt each chat is answering now (runs group under it). */
+    private val currentPrompt = ConcurrentHashMap<String, String>()
+
+    fun emit(type: String, vararg fields: Pair<String, Any?>) {
+        val e = jsonOf("type" to type, *fields)
+        live.feed(e)
+        _events.tryEmit(e)
+    }
+
+    // ── settings ────────────────────────────────────────────────────────────
+
+    /** The assistant's name: the user's choice, else the app's own label (one source, never hard-coded here). */
+    fun assistantName(): String = db.get("assistant_name")?.ifBlank { null }
+        ?: context.applicationInfo.loadLabel(context.packageManager).toString().ifBlank { "Assistant" }
+
+    fun models(): List<ModelProfile> = runCatching {
+        JsonCodec.parseToJsonElement(db.get("models") ?: "[]").arr().mapNotNull { (it as? JsonObject)?.let(ModelProfile::from) }
+    }.getOrDefault(emptyList())
+
+    private fun saveModels(list: List<ModelProfile>) = db.put("models", JsonArray(list.map { it.store() }).toString())
+
+    fun activeModelId(): String {
+        val list = models()
+        val chosen = db.get("active_model").orEmpty()
+        return if (list.any { it.id == chosen }) chosen else list.firstOrNull()?.id.orEmpty()
+    }
+
+    fun disabledTools(): Set<String> = runCatching { JsonCodec.parseToJsonElement(db.get("disabled_tools") ?: "[]").arr().strings().toSet() }
+        .getOrDefault(emptySet())
+
+    fun autoApprove(): Boolean = db.get("auto_approve") == "1"
+    /** Settings → Behavior: tool rounds per turn / per sub-agent (defaults when unset). */
+    fun stepLimit(): Int = db.get("step_limit")?.toIntOrNull()?.takeIf { it > 0 }?.coerceAtMost(MAX_STEP_SETTING) ?: MAX_STEPS
+    fun subStepLimit(): Int = db.get("sub_step_limit")?.toIntOrNull()?.takeIf { it > 0 }?.coerceAtMost(MAX_STEP_SETTING) ?: SUB_MAX_STEPS
+
+    fun addModel(provider: String, type: String, baseUrl: String, model: String, label: String, apiKey: String): ModelProfile {
+        require(model.isNotBlank()) { "Pick a model." }
+        require(baseUrl.startsWith("http")) { "The provider address must start with http(s)://" }
+        val p = ModelProfile(UUID.randomUUID().toString().take(8), label.trim(), provider, type, baseUrl.trim().trimEnd('/'), model.trim(),
+            if (apiKey.isBlank()) "" else sealer.seal(apiKey.trim()))
+        val list = models() + p
+        saveModels(list)
+        if (list.size == 1) db.put("active_model", p.id)
+        return p
+    }
+
+    fun removeModel(id: String) {
+        saveModels(models().filterNot { it.id == id })
+        if (db.get("active_model") == id) db.put("active_model", models().firstOrNull()?.id.orEmpty())
+    }
+
+    fun keyFor(p: ModelProfile): String = if (p.keyEnc.isBlank()) "" else sealer.open(p.keyEnc)
+
+    private fun resolveModel(id: String?): ModelProfile? {
+        val list = models()
+        return list.firstOrNull { it.id == id } ?: list.firstOrNull { it.id == activeModelId() }
+    }
+
+    /** Every tool this agent can offer (phone tools + delegation), with on/off state. */
+    fun toolCatalog(): List<PhoneTool> = tools.all() + delegateTool
+
+    private val delegateTool = PhoneTool(
+        "delegate_task",
+        "Hand a self-contained piece of work (research, reading, comparing) to a sub-agent. It works on its own with read-only tools " +
+            "(web, files, memory) and reports back. To run sub-agents in parallel, put several delegate_task calls in the SAME reply " +
+            "(one per independent piece) — they start together; calling them one per reply runs them one after another.",
+        jsonOf("type" to "object", "properties" to jsonOf(
+            "name" to jsonOf("type" to "string", "description" to "Short name for this sub-agent, e.g. 'Flight prices'"),
+            "goal" to jsonOf("type" to "string", "description" to "What it must find out or produce"),
+            "context" to jsonOf("type" to "string", "description" to "Everything it needs to know from this conversation"),
+        ), "required" to listOf("goal")),
+        group = "agents",
+    ) { "" }
+
+    // ── turns ───────────────────────────────────────────────────────────────
+
+    /** A `user_input` message from the chat screen. */
+    fun startTurn(text: String, sessionId: String?, mode: String, clientRef: String, turnRef: String, modelId: String?) {
+        val sid = sessionId?.takeIf { it.isNotBlank() && db.sessionExists(it) } ?: db.createSession()
+        val ids = arrayOf<Pair<String, Any?>>("session_id" to sid, "client_ref" to clientRef, "turn_ref" to turnRef)
+        if (!modelId.isNullOrBlank()) db.setSessionModel(sid, modelId)
+        val lock = sessionLocks.getOrPut(sid) { Mutex() }
+        if (lock.isLocked) emit("turn_queued", *ids)
+        val job = scope.launch {
+            lock.withLock { runTurn(text, sid, mode, modelId, ids) }
+        }
+        turnJobs[sid] = job
+        job.invokeOnCompletion { turnJobs.remove(sid, job) }
+    }
+
+    fun stop(sessionId: String?) {
+        val sid = sessionId ?: return
+        turnJobs[sid]?.cancel()
+    }
+
+    fun answerApproval(id: String, approved: Boolean, scope: String) {
+        approvals.remove(id)?.complete(approved to scope)
+    }
+
+    private suspend fun runTurn(text: String, sid: String, mode: String, modelId: String?, ids: Array<Pair<String, Any?>>) {
+        emit("session_started", *ids)
+        val history = db.turns(sid, 40).filter { it.s("role") in setOf("user", "assistant") }
+        val promptId = db.addTurn(sid, "user", text).toString()
+        currentPrompt[sid] = promptId
+        emit("prompt_saved", "session_id" to sid, "turn_id" to promptId)
+        if (db.session(sid)?.s("title").isNullOrBlank()) {
+            val title = text.lineSequence().first().split(Regex("\\s+")).take(7).joinToString(" ").take(60).trim().ifBlank { "New chat" }
+            db.setTitle(sid, title)
+            emit("session_titled", "session_id" to sid, "title" to title)
+        }
+        val profile = resolveModel(modelId ?: db.session(sid)?.s("model"))
+        if (profile == null) {
+            fail(sid, ids, "No model is set up on this phone yet. Open Settings → Model and add one (any provider's API key works).")
+            return
+        }
+        val started = System.currentTimeMillis()
+        var ttft: Double? = null
+        val steps = mutableListOf<JsonObject>()
+        var tokens = 0
+        val msgs = history.takeLast(20).map { ChatMsg(it.s("role"), it.s("content")) }.toMutableList()
+        msgs += ChatMsg("user", turnContext(text, chat = mode == "chat", sessionId = sid))
+        var latestPlan: List<JsonObject>? = null
+        val toolset = if (mode == "chat") emptyList() else toolCatalog().filter { it.name !in disabledTools() }
+        tools.onTodos = { list, _ ->
+            todos[sid] = list
+            latestPlan = list
+            emit("todo_updated", "session_id" to sid, "todos" to list)
+        }
+        try {
+            val key = keyFor(profile)
+            var final = ""
+            var step = 0
+            var nudgedBlank = false
+            val maxSteps = stepLimit()
+            while (true) {
+                step++
+                val thinking = StringBuilder()
+                val result = callModel(profile, key, systemPrompt(mode), msgs, toolset.map { it.spec },
+                    onWait = { secs -> emit("preamble", *ids, "text" to "The model provider asked to slow down — trying again in %.0fs.".format(secs)) },
+                    onThinking = { thinking.append(it) }) { tok ->
+                    if (ttft == null) ttft = (System.currentTimeMillis() - started) / 1000.0
+                    emit("token", *ids, "text" to tok)
+                }
+                tokens += result.inputTokens + result.outputTokens
+                // Reasoning goes to the Thinking section (like the desktop), never into the answer.
+                thinking.toString().trim().takeIf { it.isNotEmpty() }?.let { emit("thinking", *ids, "text" to it.take(4000)) }
+                if (result.toolCalls.isEmpty()) {
+                    // Seen live: after several tool results a model may end with no words at all.
+                    if (result.text.isBlank() && step > 1 && !nudgedBlank && step < maxSteps) {
+                        nudgedBlank = true
+                        msgs += ChatMsg("user", "(Please answer me now, in words, using what your tools found.)")
+                        continue
+                    }
+                    final = result.text; break
+                }
+                if (step >= maxSteps) {
+                    msgs += ChatMsg("assistant", result.text, emptyList())
+                    final = wrapUp(profile, key, systemPrompt(mode), msgs, toolset.map { it.spec },
+                        "(Step limit reached. Don't call more tools — answer now with what you have, and say what's left.)") { tok -> emit("token", *ids, "text" to tok) }
+                        .ifBlank { "I stopped after $maxSteps steps — tell me to continue if you want more." }
+                    break
+                }
+                // Text before tool calls is a progress note, not the answer.
+                if (result.text.isNotBlank()) emit("preamble", *ids, "text" to result.text, "visible" to "")
+                msgs += ChatMsg("assistant", result.text, result.toolCalls)
+                val outputs = runTools(result.toolCalls, toolset, sid, profile, key, ids)
+                result.toolCalls.forEachIndexed { i, call ->
+                    val (ok, out) = outputs[i]
+                    steps += jsonOf("kind" to "tool", "tool" to call.name, "ok" to ok, "summary" to out.take(240))
+                    msgs += ChatMsg("tool", out.take(MAX_TOOL_CHARS), toolCallId = call.id, toolName = call.name)
+                }
+            }
+            val content = final.ifBlank { "(no answer)" }
+            // The plan this turn ended with is saved with its steps, like the desktop (a "plan" step).
+            latestPlan?.let { steps += jsonOf("kind" to "plan", "plan" to it) }
+            db.addTurn(sid, "assistant", content, jsonOf("steps" to steps, "tokens" to tokens, "ttft" to ttft, "model" to profile.model))
+            emit("turn_result", *ids, "content" to content, "steps" to steps, "tokens" to tokens, "ttft" to ttft)
+        } catch (e: CancellationException) {
+            emit("stopped", "session_id" to sid, "running" to false)
+            throw e
+        } catch (e: Exception) {
+            fail(sid, ids, e.message ?: e.javaClass.simpleName)
+        }
+    }
+
+    /**
+     * A model call that survives what real providers do (found on live runs):
+     * - old tool results are trimmed before every call, so a few web pages don't
+     *   push a turn past a small context or a free tier's per-request limit;
+     * - "request too large" retries once with everything older trimmed hard;
+     * - a call to a tool that doesn't exist (the provider rejects the whole
+     *   request) is retried with a reminder of the real tool names.
+     */
+    private suspend fun callModel(
+        profile: ModelProfile, key: String, system: String, msgs: MutableList<ChatMsg>, tools: List<ToolSpec>,
+        onWait: (Double) -> Unit = {}, onThinking: (String) -> Unit = {}, onToken: (String) -> Unit,
+    ): LlmResult {
+        compact(msgs, keepChars = 800)
+        var nudged = 0
+        var shrunk = false
+        while (true) {
+            try {
+                // A call with no tools over a history that has tool calls: some models still
+                // try to call one and the provider rejects it ("Tool choice is none, but model
+                // called a tool", seen live) — so send that history as plain text.
+                val wire = if (tools.isEmpty() && msgs.any { it.role == "tool" || it.toolCalls.isNotEmpty() }) flatten(msgs) else msgs
+                return llm.generate(profile, key, system, wire, tools, onWait, onThinking, onToken)
+            } catch (e: LlmRateLimited) {
+                throw e
+            } catch (e: LlmException) {
+                val m = e.message.orEmpty()
+                when {
+                    !shrunk && Regex("(?i)HTTP 413|too large|context length|maximum context|too many tokens").containsMatchIn(m) -> {
+                        shrunk = true
+                        compact(msgs, keepChars = 300, keepLatest = false)
+                    }
+                    nudged < 2 && Regex("(?i)tool call validation|tool_use_failed|not in request\\.tools|unknown tool").containsMatchIn(m) -> {
+                        nudged++
+                        msgs += ChatMsg("user", "(Your last tool call was rejected. Only these tools exist: " +
+                            tools.joinToString { it.name } + ". Use one of them, or answer directly.)")
+                    }
+                    else -> throw e
+                }
+            }
+        }
+    }
+
+    /**
+     * The last word when steps run out. The tools stay offered — some models call one even
+     * when none are (the provider then rejects the request, seen live) — and any call is
+     * ignored. With still no text, it falls back to what the tools found.
+     */
+    private suspend fun wrapUp(
+        profile: ModelProfile, key: String, system: String, msgs: MutableList<ChatMsg>, specs: List<ToolSpec>,
+        note: String, onToken: (String) -> Unit,
+    ): String {
+        msgs += ChatMsg("user", note)
+        val text = try {
+            callModel(profile, key, system, msgs, specs, onToken = onToken).text
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            ""
+        }
+        if (text.isNotBlank()) return text
+        val found = msgs.filter { it.role == "tool" && it.text.isNotBlank() }.takeLast(3)
+            .joinToString("\n\n") { "From ${it.toolName}: ${it.text.take(700)}" }
+        return if (found.isBlank()) "" else "I ran out of steps before finishing. What I found so far:\n\n$found"
+    }
+
+    /** The conversation as plain user/assistant text: tool calls and results written out. */
+    internal fun flatten(msgs: List<ChatMsg>): List<ChatMsg> {
+        val out = mutableListOf<ChatMsg>()
+        fun add(role: String, text: String) {
+            if (text.isBlank()) return
+            val last = out.lastOrNull()
+            if (last != null && last.role == role) out[out.lastIndex] = last.copy(text = last.text + "\n\n" + text) else out += ChatMsg(role, text)
+        }
+        for (m in msgs) when (m.role) {
+            "tool" -> add("user", "[Result of ${m.toolName.ifBlank { "a tool" }}]\n${m.text}")
+            "assistant" -> add("assistant", (listOf(m.text) + m.toolCalls.map { "(I called ${it.name} with ${it.args})" })
+                .filter { it.isNotBlank() }.joinToString("\n"))
+            else -> add("user", m.text)
+        }
+        if (out.firstOrNull()?.role != "user") out.add(0, ChatMsg("user", "(continuing)"))
+        return out
+    }
+
+    /** Trim tool results older than the latest step (or all of them) to [keepChars]. */
+    private fun compact(msgs: MutableList<ChatMsg>, keepChars: Int, keepLatest: Boolean = true) {
+        val lastAssistant = if (keepLatest) msgs.indexOfLast { it.role == "assistant" && it.toolCalls.isNotEmpty() } else msgs.size
+        for (i in msgs.indices) {
+            val m = msgs[i]
+            if (m.role == "tool" && i < lastAssistant && m.text.length > keepChars) {
+                msgs[i] = m.copy(text = m.text.take(keepChars) + "\n…[trimmed; call the tool again if you need more]")
+            }
+        }
+    }
+
+    private fun fail(sid: String, ids: Array<Pair<String, Any?>>, message: String) {
+        db.addTurn(sid, "error", message)
+        emit("error", *ids, "message" to message)
+    }
+
+    /** Run one step's tool calls: sub-agents in parallel, everything else in order. Results keep call order. */
+    private suspend fun runTools(
+        calls: List<ToolCall>, toolset: List<PhoneTool>, sid: String, profile: ModelProfile, key: String,
+        ids: Array<Pair<String, Any?>>,
+    ): List<Pair<Boolean, String>> = coroutineScope {
+        val results = arrayOfNulls<Pair<Boolean, String>>(calls.size)
+        val delegated = calls.withIndex().filter { it.value.name == "delegate_task" && toolset.any { t -> t.name == "delegate_task" } }
+        val parallel = delegated.map { (i, call) ->
+            async {
+                emit("tool_started", *ids, "tool" to call.name, "args" to call.args, "call_id" to call.id)
+                val r = runCatching { runSubAgent(sid, call.args, profile, key) }
+                    .fold({ true to it }, { e -> if (e is CancellationException) throw e; false to "Sub-agent failed: ${e.message}" })
+                emit("tool_finished", *ids, "tool" to call.name, "call_id" to call.id, "ok" to r.first, "summary" to r.second.take(200))
+                results[i] = r
+            }
+        }
+        for ((i, call) in calls.withIndex()) {
+            if (delegated.any { it.index == i }) continue
+            emit("tool_started", *ids, "tool" to call.name, "args" to call.args, "call_id" to call.id)
+            val r = execute(call, toolset, sid)
+            emit("tool_finished", *ids, "tool" to call.name, "call_id" to call.id, "ok" to r.first, "summary" to r.second.take(200))
+            results[i] = r
+        }
+        parallel.awaitAll()
+        results.map { it ?: (false to "(no result)") }
+    }
+
+    /** One tool call, behind the approval gate for destructive tools. */
+    private suspend fun execute(call: ToolCall, toolset: List<PhoneTool>, sid: String): Pair<Boolean, String> {
+        val tool = toolset.firstOrNull { it.name == call.name } ?: return false to "Unknown tool ${call.name}. Available: ${toolset.joinToString { it.name }}"
+        if (tool.destructive && !autoApprove() && tool.name !in allowedForSession[sid].orEmpty()) {
+            val id = UUID.randomUUID().toString().take(12)
+            val wait = CompletableDeferred<Pair<Boolean, String>>()
+            approvals[id] = wait
+            emit("approval_request", "id" to id, "tool" to tool.name, "args" to call.args, "session_id" to sid)
+            val answer = withTimeoutOrNull(10 * 60_000L) { wait.await() } ?: (false to "once")
+            approvals.remove(id)
+            emit("approval_resolved", "id" to id, "session_id" to sid)
+            if (!answer.first) return false to "The user declined ${tool.name}. Don't retry it; say what you would have done."
+            if (answer.second == "session") allowedForSession.getOrPut(sid) { ConcurrentHashMap.newKeySet() }.add(tool.name)
+        }
+        return try {
+            true to tool.handler(call.args).ifBlank { "(done)" }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: ToolError) {
+            false to (e.message ?: "failed")
+        } catch (e: Exception) {
+            false to "${tool.name} failed: ${e.message ?: e.javaClass.simpleName}"
+        }
+    }
+
+    // ── sub-agents ──────────────────────────────────────────────────────────
+
+    private fun nowIso() = DateTimeFormatter.ISO_INSTANT.format(Instant.now())
+
+    private fun publishRun(run: MutableMap<String, Any?>) {
+        val json = jsonOf(*run.entries.map { it.key to it.value }.toTypedArray())
+        db.saveRun(json)
+        emit("subagent", "session_id" to run["session_id"], "run" to json)
+    }
+
+    /**
+     * A child agent with read-only tools (web, files, memory). It shows up live
+     * in the chat's Sub-agents strip (the same `subagent` events the server sends).
+     */
+    private suspend fun runSubAgent(sid: String, args: JsonObject, profile: ModelProfile, key: String): String {
+        val goal = args.s("goal").ifBlank { throw ToolError("A sub-agent needs a goal.") }
+        val id = UUID.randomUUID().toString().replace("-", "").take(10)
+        val trail = mutableListOf<JsonObject>()
+        val subMax = subStepLimit()
+        val brief = "GOAL: $goal" + args.s("context").takeIf { it.isNotBlank() }?.let { "\n\nCONTEXT FROM THE MAIN AGENT:\n$it" }.orEmpty()
+        val run = mutableMapOf<String, Any?>(
+            "id" to id, "parent_id" to null, "root_id" to id, "kind" to "delegate", "role" to "researcher", "depth" to 0,
+            "prompt_turn_id" to currentPrompt[sid],
+            "name" to args.s("name").ifBlank { goal.split(" ").take(4).joinToString(" ") }, "goal" to goal, "status" to "running",
+            "summary" to "", "error" to "", "session_id" to sid, "current_tool" to "", "steps" to 0,
+            "meta" to jsonOf("prompt" to brief, "step_limit" to subMax, "trail" to trail), "created_at" to nowIso(), "started_at" to nowIso(),
+        )
+        publishRun(run)
+        val started = System.currentTimeMillis()
+        var tokens = 0
+        val readOnly = tools.all().filter { it.readOnly && it.name != "update_todos" && it.name !in disabledTools() }
+        val stopFlag = java.util.concurrent.atomic.AtomicBoolean(false)
+        runStops[id] = stopFlag
+        try {
+            val msgs = mutableListOf(ChatMsg("user", brief))
+            val system = "You are a focused sub-agent of ${assistantName()}, running on the user's Android phone. Do ONE job: the goal below. " +
+                "Use your tools (web, workspace files, memory) as needed, then answer with a compact report the main agent can use: " +
+                "facts, figures, links. No chit-chat. Current time: ${ZonedDateTime.now().format(DateTimeFormatter.ofPattern("EEE d MMM yyyy HH:mm"))}."
+            var answer = ""
+            for (step in 1..subMax) {
+                if (stopFlag.get()) throw SubAgentStopped()
+                val r = callModel(profile, key, system, msgs, readOnly.map { it.spec }) { }
+                tokens += r.inputTokens + r.outputTokens
+                if (r.toolCalls.isEmpty()) { answer = r.text; break }
+                if (step == subMax) {
+                    // Out of steps while still searching: make it write up what it has (seen live:
+                    // a sub-agent ended mid-search and reported nothing).
+                    msgs += ChatMsg("assistant", r.text, emptyList())
+                    answer = wrapUp(profile, key, system, msgs, readOnly.map { it.spec },
+                        "You're out of steps. Stop using tools and write your report now from what you found.") { }
+                    break
+                }
+                msgs += ChatMsg("assistant", r.text, r.toolCalls)
+                for (call in r.toolCalls) {
+                    if (stopFlag.get()) throw SubAgentStopped()
+                    run["current_tool"] = call.name
+                    run["steps"] = (run["steps"] as Int) + 1
+                    trail += jsonOf("tool" to call.name, "args" to call.args.toString().take(160), "status" to "running", "at" to nowIso())
+                    run["meta"] = jsonOf("prompt" to brief, "step_limit" to subMax, "trail" to trail.takeLast(40))
+                    publishRun(run)
+                    val (ok, out) = execute(call, readOnly, sid)
+                    trail[trail.lastIndex] = jsonOf("tool" to call.name, "args" to call.args.toString().take(160),
+                        "status" to if (ok) "ok" else "error", "result" to out.take(200))
+                    run["current_tool"] = ""
+                    run["meta"] = jsonOf("prompt" to brief, "step_limit" to subMax, "trail" to trail.takeLast(40))
+                    publishRun(run)
+                    msgs += ChatMsg("tool", out.take(SUB_TOOL_CHARS), toolCallId = call.id, toolName = call.name)
+                }
+            }
+            val summary = answer.ifBlank { "(the sub-agent found nothing to report)" }.take(6000)
+            run.putAll(mapOf("status" to "completed", "summary" to summary, "current_tool" to "", "finished_at" to nowIso(),
+                "meta" to jsonOf("prompt" to brief, "step_limit" to subMax, "trail" to trail.takeLast(40),
+                    "stats" to jsonOf("tokens" to tokens, "seconds" to (System.currentTimeMillis() - started) / 1000.0))))
+            publishRun(run)
+            return summary
+        } catch (e: SubAgentStopped) {
+            run.putAll(mapOf("status" to "cancelled", "current_tool" to "", "finished_at" to nowIso()))
+            publishRun(run)
+            return "The user stopped this sub-agent before it finished."
+        } catch (e: CancellationException) {
+            run.putAll(mapOf("status" to "cancelled", "current_tool" to "", "finished_at" to nowIso()))
+            publishRun(run)
+            throw e
+        } catch (e: Exception) {
+            run.putAll(mapOf("status" to "failed", "error" to (e.message ?: "failed"), "current_tool" to "", "finished_at" to nowIso()))
+            publishRun(run)
+            throw e
+        } finally {
+            runStops.remove(id)
+        }
+    }
+
+    private class SubAgentStopped : Exception("stopped")
+
+    /** Stop a live sub-agent after its current step. */
+    fun cancelRun(id: String): Boolean = runStops[id]?.let { it.set(true); true } ?: false
+
+    // ── the system prompt ───────────────────────────────────────────────────
+
+    private val persona by lazy { DevicePersona.load(context) }
+
+    /**
+     * The same prompt the desktop builds (core/persona.py system_prompt): persona
+     * identity, the date policy, tone, do's and don'ts, the agent (or chat) preamble
+     * and the formatting rules. It stays the same from turn to turn — the date and
+     * recalled memory ride the latest message ([turnContext]), like the desktop.
+     */
+    fun systemPrompt(mode: String): String {
+        val name = assistantName()
+        val p = persona
+        val parts = mutableListOf(p.identity.replace("{name}", name), DevicePersona.TEMPORAL_POLICY)
+        if (p.tone.isNotBlank()) parts += "Tone: ${p.tone}."
+        if (p.dos.isNotEmpty()) parts += "Do:\n" + p.dos.joinToString("\n") { "- " + it.replace("{name}", name) }
+        if (p.donts.isNotEmpty()) parts += "Don't:\n" + p.donts.joinToString("\n") { "- " + it.replace("{name}", name) }
+        parts += if (mode == "chat") DevicePersona.CHAT_PREAMBLE else DevicePersona.AGENT_PREAMBLE
+        parts += DevicePersona.FORMATTING
+        parts += "This phone: ${Build.MANUFACTURER} ${Build.MODEL}, Android ${Build.VERSION.RELEASE}. Write for a phone screen: short paragraphs, compact tables."
+        return parts.joinToString("\n\n")
+    }
+
+    /** "Today: Sunday, 29 November 2026 (IST)" — persona.py date_line, day resolution. */
+    fun dateLine(now: ZonedDateTime = ZonedDateTime.now()): String =
+        "Today: ${now.format(DateTimeFormatter.ofPattern("EEEE, dd MMMM yyyy", java.util.Locale.ENGLISH))} (${now.format(DateTimeFormatter.ofPattern("zzz", java.util.Locale.ENGLISH))})"
+
+    /**
+     * The latest message's <context> block (agent.py _with_turn_context): the date and
+     * what memory holds about this request, so the system prompt never changes.
+     */
+    private val renderNotes = ConcurrentHashMap<String, MutableList<String>>()
+
+    /** A diagram in this chat failed to draw on screen; the next turn tells the model (agent.py render_notes). */
+    fun noteRenderError(sessionId: String, kind: String, error: String) {
+        renderNotes.getOrPut(sessionId) { Collections.synchronizedList(mutableListOf()) } += "$kind: ${error.take(300)}"
+    }
+
+    fun turnContext(text: String, chat: Boolean, sessionId: String = ""): String {
+        val lines = mutableListOf(dateLine())
+        renderNotes.remove(sessionId)?.takeIf { it.isNotEmpty() }?.let { problems ->
+            lines += "RENDER ERRORS in your previous reply (the user saw the raw source instead): " + problems.joinToString("; ") +
+                ". If it still matters, send a corrected version."
+        }
+        if (!chat) {
+            val hits = db.facts(text, 6)
+            if (hits.isNotEmpty()) lines += "From memory (about the user, not you):\n" + hits.joinToString("\n") { "- " + it.s("content") }
+        }
+        return "<context>\n" + lines.joinToString("\n\n") + "\n</context>\n\n" + text
+    }
+
+    // ── read models for the screens (DeviceApi) ─────────────────────────────
+
+    fun sessionDetail(id: String): JsonObject? {
+        val s = db.session(id) ?: return null
+        return jsonOf(
+            "session_id" to id, "title" to s.s("title"), "model" to s.s("model"),
+            "turns" to db.turns(id), "todos" to (todos[id] ?: emptyList()), "questions" to jsonOf(), "live" to live.get(id),
+            "room" to jsonOf(), "topic" to jsonOf(), "project" to jsonOf(),
+        )
+    }
+
+    fun runs(sessionId: String): List<JsonObject> = db.runs(sessionId)
+
+    fun config(): JsonObject {
+        val p = resolveModel(null)
+        return jsonOf(
+            "assistant_name" to assistantName(), "model" to (p?.label?.ifBlank { p.model } ?: ""), "model_id" to (p?.id ?: ""),
+            "model_name" to (p?.model ?: ""), "version" to BuildConfig.VERSION_NAME, "persona" to "core",
+            "default_mode" to (db.get("default_mode") ?: "agent"), "provider" to listOfNotNull(p?.provider),
+            "runs_on" to "device", "tools" to toolCatalog().filter { it.name !in disabledTools() }.map { it.name },
+        )
+    }
+
+    fun settings(): JsonObject = jsonOf(
+        "assistant_name" to assistantName(),
+        "models" to models().map { it.toJson(it.keyEnc.isNotBlank()) },
+        "active_model" to activeModelId(),
+        "auto_approve" to autoApprove(),
+        "default_mode" to (db.get("default_mode") ?: "agent"),
+        "step_limit" to stepLimit(), "sub_step_limit" to subStepLimit(),
+        "default_step_limit" to MAX_STEPS, "default_sub_step_limit" to SUB_MAX_STEPS,
+        "workspace" to tools.workspace.absolutePath,
+        "tools" to toolCatalog().map { t ->
+            jsonOf("name" to t.name, "description" to t.description, "group" to t.group, "destructive" to t.destructive,
+                "enabled" to (t.name !in disabledTools()))
+        },
+        "presets" to PROVIDER_PRESETS.map { jsonOf("id" to it.id, "label" to it.label, "type" to it.type, "base_url" to it.baseUrl,
+            "key_url" to it.keyUrl, "needs_key" to it.needsKey) },
+    )
+
+    fun updateSettings(body: JsonObject) {
+        body["assistant_name"]?.let { db.put("assistant_name", (it as? JsonPrimitive)?.content.orEmpty().trim().take(40)) }
+        body["auto_approve"]?.let { db.put("auto_approve", if (body.b("auto_approve")) "1" else "0") }
+        body["default_mode"]?.let { v -> (v as? JsonPrimitive)?.content?.takeIf { it in setOf("agent", "chat") }?.let { db.put("default_mode", it) } }
+        // 0 (or blank) = back to the default; capped so a typo can't run a turn forever.
+        for (k in listOf("step_limit", "sub_step_limit")) body[k]?.let { v ->
+            val n = (v as? JsonPrimitive)?.content?.toDoubleOrNull()?.toInt() ?: 0
+            db.put(k, if (n > 0) n.coerceAtMost(MAX_STEP_SETTING).toString() else "")
+        }
+        body.o("tool").takeIf { it.isNotEmpty() }?.let { t ->
+            val set = disabledTools().toMutableSet()
+            if (t.b("enabled")) set.remove(t.s("name")) else set.add(t.s("name"))
+            db.put("disabled_tools", JsonArray(set.map { JsonPrimitive(it) }).toString())
+        }
+    }
+
+    /** A one-line test call, so the setup screen can say "works" before the first chat. */
+    suspend fun testModel(id: String): String {
+        val p = models().firstOrNull { it.id == id } ?: throw ToolError("No such model.")
+        val r = llm.generate(p, keyFor(p), "Reply with exactly: OK", listOf(ChatMsg("user", "Say OK")), emptyList()) { }
+        return r.text.trim().ifBlank { "(empty reply)" }
+    }
+
+    suspend fun listProviderModels(type: String, baseUrl: String, apiKey: String): List<String> = llm.listModels(type, baseUrl, apiKey)
+
+    fun saveUpload(name: String, bytes: ByteArray): String {
+        // The base name only, no leading dots: an upload always lands inside uploads/.
+        val safe = name.substringAfterLast('/').substringAfterLast('\\').replace(Regex("[^A-Za-z0-9._ -]"), "_")
+            .trimStart('.').take(80).ifBlank { "file" }
+        val dir = java.io.File(tools.workspace, "uploads").apply { mkdirs() }
+        var f = java.io.File(dir, safe)
+        var n = 1
+        while (f.exists()) { f = java.io.File(dir, "${safe.substringBeforeLast('.')}-$n.${safe.substringAfterLast('.', "bin")}"); n++ }
+        f.writeBytes(bytes)
+        return "uploads/${f.name}"
+    }
+
+    companion object {
+        const val MAX_STEPS = 16
+        const val SUB_MAX_STEPS = 8
+        const val MAX_STEP_SETTING = 100
+        const val MAX_TOOL_CHARS = 8000
+        const val SUB_TOOL_CHARS = 5000
+    }
+}
+

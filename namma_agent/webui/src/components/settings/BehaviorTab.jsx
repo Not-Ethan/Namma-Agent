@@ -94,6 +94,7 @@ export function BehaviorTab({ form }) {
       <Field label="Default mode"><Select value={cur("conversation.default_mode", "agent")} onChange={(v) => setC("conversation.default_mode", v)} options={["agent", "chat"]} /></Field>
       <Toggle label="Auto mode — run tools (incl. shell) without asking" checked={!!cur("conversation.auto_approve", false)} onChange={(v) => setC("conversation.auto_approve", v)} />
       <Field label="Tool step limit (0 = unlimited)"><Input type="number" value={cur("conversation.tool_loop_limit", 0)} onChange={(v) => setC("conversation.tool_loop_limit", parseInt(v || "0", 10))} /></Field>
+      <Field label="Sub-agent step limit (0 = same as the tool step limit; 25 when that's unlimited)"><Input type="number" value={cur("delegation.max_steps", 0)} onChange={(v) => setC("delegation.max_steps", Math.max(0, parseInt(v || "0", 10) || 0))} /></Field>
       <Field label="Turn token budget (0 = off) — stop a turn before another tool round once it has used this many tokens"><Input type="number" value={cur("conversation.turn_token_budget", 0)} onChange={(v) => setC("conversation.turn_token_budget", parseInt(v || "0", 10))} /></Field>
       <Field label="History turns kept"><Input type="number" value={cur("conversation.max_history_turns", 12)} onChange={(v) => setC("conversation.max_history_turns", parseInt(v || "0", 10))} /></Field>
       <div className="pt-2 mt-1 border-t border-border" />

@@ -413,6 +413,29 @@ def test_standalone_manager_gives_orchestrators_a_delegate_tool():
     assert "delegate_task" not in mgr.sub_registry(role="leaf", depth=1)
 
 
+def test_sub_agent_step_limit_setting():
+    """Settings → Behavior "Sub-agent step limit" (delegation.max_steps), read live."""
+    from types import SimpleNamespace
+
+    from namma_agent.core.delegation import DEFAULT_STEPS, DelegationManager
+
+    parent = SimpleNamespace(tool_loop_limit=0, persona=None)
+    cfg: dict = {}
+    mgr = DelegationManager(db=Database(":memory:"), registry=ToolRegistry(),
+                            parent_agent=parent, resolve_provider=lambda: None, config=cfg)
+    assert mgr._step_limit({}) == DEFAULT_STEPS            # unset + unlimited main agent → default
+    parent.tool_loop_limit = 12
+    assert mgr._step_limit({}) == 12                       # unset → follows the main agent
+    cfg["delegation"] = {"max_steps": 40}                  # a Settings edit applies without a rebuild
+    assert mgr._step_limit({}) == 40                       # its own limit wins over the main agent's
+    assert mgr._step_limit({"budget": {"max_steps": 5}}) == 5   # a model may only lower it
+    assert mgr._step_limit({"budget": {"max_steps": 99}}) == 40
+    cfg["delegation"] = {"max_steps": "junk"}
+    assert mgr._step_limit({}) == 12
+    cfg["delegation"] = {"max_steps": 0}
+    assert mgr._step_limit({}) == 12
+
+
 @pytest.mark.parametrize("bad", [{"tasks": "notalist"}, {"goal": "g", "budget": 5}])
 def test_type_errors_in_specs(tmp_path, bad):
     reg, *_ = _wire(_answer, tmp_path=tmp_path)
@@ -444,3 +467,96 @@ def test_trail_previews_are_one_line_and_capped():
 
     p = DelegationManager._preview({"text": "a\n\nb  " + "x" * 400})
     assert "\n" not in p and len(p) <= 160 and p.endswith("…")
+
+
+def test_a_child_can_be_given_a_persona(tmp_path):
+    """2026-11-27: the main agent can assign a named persona to a sub-agent.
+    The child's system prompt carries the persona's manner, and the run shows
+    the persona and the complete system prompt in the Runs pane."""
+    seen_system = []
+
+    def script(goal, messages, tools):
+        seen_system.append(messages[0]["content"])
+        return LLMResponse(content="Dear team, ...")
+
+    reg, _, _, _, events, _ = _wire(script, tmp_path=tmp_path)
+    r = reg.execute("delegate_task", {"goal": "draft a persuasive launch email", "persona": "Cicero"})
+    assert r.ok
+    final = [p["run"] for e, p in events if e == "subagent"][-1]
+    meta = final["meta"]
+    assert meta["persona"]["id"] == "cicero" and meta["persona"]["name"] == "Cicero"
+    assert meta["persona"]["title"] == "Orator"
+    assert "PERSONA: the main agent assigned you the persona Cicero, Orator" in meta["system_prompt"]
+    assert "Tone: eloquent" in meta["system_prompt"]
+    assert "{name}" not in meta["system_prompt"]
+    assert meta["system_prompt"] == seen_system[-1]           # exactly what the child ran under
+
+
+def test_fan_out_children_can_each_have_a_persona(tmp_path):
+    reg, _, _, _, events, _ = _wire(_answer, tmp_path=tmp_path)
+    r = reg.execute("delegate_task", {"tasks": [
+        {"goal": "plan the migration", "persona": "caesar"},
+        {"goal": "review the plan's risks", "persona": "seneca"},
+        "summarise the docs"]})
+    assert r.ok
+    runs = {p["run"]["goal"]: p["run"] for e, p in events if e == "subagent"}
+    assert runs["plan the migration"]["meta"]["persona"]["id"] == "caesar"
+    assert runs["review the plan's risks"]["meta"]["persona"]["id"] == "seneca"
+    assert "persona" not in runs["summarise the docs"]["meta"]
+
+
+def test_unknown_persona_is_refused_with_the_valid_ids(tmp_path):
+    reg, *_ = _wire(_answer, tmp_path=tmp_path)
+    r = reg.execute("delegate_task", {"goal": "x", "persona": "nero"})
+    assert not r.ok and "unknown persona 'nero'" in r.error and "cicero" in r.error
+
+
+def test_delegate_task_schema_lists_personas_and_strengths(tmp_path):
+    reg, *_ = _wire(_answer, tmp_path=tmp_path)
+    schema = reg.get("delegate_task").parameters
+    desc = schema["properties"]["persona"]["description"]
+    assert "cicero (persuasive writing" in desc and "core" not in desc.split(":")[0]
+    assert "persona" in schema["properties"]["tasks"]["items"]["anyOf"][1]["properties"]
+
+
+def test_runs_are_tagged_with_the_prompt_that_started_them(tmp_path):
+    """2026-11-27: the side panel groups runs under their prompt. A delegated
+    run records the main turn's saved user turn id and text."""
+    from namma_agent.core.interactive import set_current_prompt
+
+    reg, _, _, _, events, _ = _wire(_answer, tmp_path=tmp_path)
+    set_current_prompt(4242, "research three databases")
+    try:
+        reg.execute("delegate_task", {"tasks": ["a", "b"]})
+    finally:
+        set_current_prompt(None)
+    finals = [p["run"] for e, p in events if e == "subagent"]
+    assert finals and all(r["meta"]["prompt_turn_id"] == 4242 for r in finals)
+    assert finals[-1]["meta"]["prompt_text"] == "research three databases"
+
+
+def test_main_turn_announces_its_saved_prompt():
+    from namma_agent.core.agent import Agent
+    from namma_agent.core.interactive import get_current_prompt
+
+    events = []
+    agent = Agent(ScriptProvider(lambda g, m, t: LLMResponse(content="hi")), ToolRegistry(), Database(":memory:"),
+                  persona=load_persona("core"))
+    res = agent.process_turn("hello there", emit=lambda e, p: events.append((e, p)))
+    saved = [p for e, p in events if e == "prompt_saved"]
+    assert saved and saved[0]["session_id"] == res.session_id and isinstance(saved[0]["turn_id"], int)
+    assert get_current_prompt()["text"] == "hello there"
+
+
+def test_agent_prompt_delegates_big_work_on_its_own():
+    prompt = load_persona("core", display_name="Aria").system_prompt()
+    assert "Delegate ON YOUR OWN" in prompt and "USE its tools" in prompt
+
+
+def test_web_children_get_evidence_discipline_and_long_reports(tmp_path):
+    from namma_agent.core.delegation import DEFAULT_SUMMARY_CHARS, SubagentPersona
+
+    web = SubagentPersona(None, role="leaf", depth=1, tool_names=["web_search", "web_extract"]).system_prompt()
+    files = SubagentPersona(None, role="leaf", depth=1, tool_names=["read_file"]).system_prompt()
+    assert "EVIDENCE:" in web and "not found" in web and "EVIDENCE:" not in files
+    assert DEFAULT_SUMMARY_CHARS >= 20000

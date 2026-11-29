@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import { deletePersona, fetchPersona, fetchPersonas, generatePersona, savePersona, saveSettings, setPersona } from "../../api.js";
 import { _pinput, Section, _btn } from "./shared.jsx";
+import PersonaPortrait from "../PersonaPortrait.jsx";
 
 export function PersonaTab({ onAssistantNameChanged }) {
   const [list, setList] = useState(null);
@@ -31,7 +32,9 @@ export function PersonaTab({ onAssistantNameChanged }) {
   async function choosePersona(id) {
     setActive(id);
     await setPersona(id);
-    window.dispatchEvent(new CustomEvent("namma-personas-changed"));   // the sidebar rail
+    const p = (list || []).find((x) => x.id === id);
+    window.dispatchEvent(new CustomEvent("namma-personas-changed",   // the sidebar rail + the chat divider
+      { detail: { switched: id, name: p ? `${p.name}${p.title ? `, ${p.title}` : ""}` : id } }));
   }
   async function saveName() {
     const n = name.trim(); if (!n || n === savedName.current) return;
@@ -94,23 +97,34 @@ export function PersonaTab({ onAssistantNameChanged }) {
 
       <div className="border-t border-border" />
 
-      <Section title="Persona" hint="The personality your assistant uses. Switching applies immediately.">
-        <select value={active} onChange={(e) => choosePersona(e.target.value)}
-                className="w-full rounded-lg border border-border bg-bg px-2 py-1.5 text-sm outline-none focus:border-brand">
-          {list.map((p) => <option key={p.id} value={p.id}>{p.name}{p.identity_line ? ` — ${p.identity_line}` : ""}</option>)}
-        </select>
-        <div className="space-y-1.5 mt-1">
+      <PersonaExplainer name={name || "your assistant"} />
+
+      <Section title="Choose a persona" hint="Switching applies immediately, in every chat and mode.">
+        <div role="radiogroup" aria-label="Active persona" className="grid gap-2">
           {list.map((p) => (
-            <div key={p.id} className="flex items-center gap-2 text-sm">
-              <span className={`h-2 w-2 rounded-full shrink-0 ${p.id === active ? "bg-brand" : "bg-border"}`} />
-              <span className="font-medium shrink-0">{p.name}</span>
-              <span className="text-fg-subtle truncate flex-1">{p.identity_line}</span>
-              <button onClick={() => editPersona(p.id)} title="Edit / view full instructions"
+            <div key={p.id} role="radio" aria-checked={p.id === active} tabIndex={0}
+                 onClick={() => choosePersona(p.id)}
+                 onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); choosePersona(p.id); } }}
+                 className={`flex items-center gap-3 rounded-xl border p-2.5 cursor-pointer transition ${p.id === active
+                   ? "border-brand ring-2 ring-brand/25 bg-accent-wash" : "border-border hover:border-brand/50"}`}
+                 data-persona={p.id}>
+              <PersonaPortrait persona={p} size={44} />
+              <div className="min-w-0 flex-1">
+                <div className="flex items-baseline gap-1.5 min-w-0">
+                  <span className="font-medium text-fg truncate">{p.name}</span>
+                  {p.title && <span className="text-xs text-fg-subtle shrink-0">{p.title}</span>}
+                  {p.id === active && <span className="text-2xs font-semibold uppercase tracking-wider text-accent shrink-0">active</span>}
+                </div>
+                {p.best_for && <div className="text-xs text-fg-soft truncate">Best for {p.best_for}</div>}
+                {p.tone && <div className="text-2xs text-fg-subtle truncate">Tone: {p.tone}</div>}
+              </div>
+              <button onClick={(e) => { e.stopPropagation(); editPersona(p.id); }} title="Edit / view full instructions"
                       className="text-xs underline text-fg-subtle hover:text-fg shrink-0">
                 {p.source === "user" ? "edit" : "view"}
               </button>
               {p.source === "user"
-                ? <button onClick={() => remove(p.id)} title="Delete persona" className="px-1 text-ink-faint hover:text-red-500 text-base leading-none shrink-0">×</button>
+                ? <button onClick={(e) => { e.stopPropagation(); remove(p.id); }} title="Delete persona" aria-label={`Delete ${p.name}`}
+                          className="px-1 text-ink-faint hover:text-red-500 text-base leading-none shrink-0">×</button>
                 : <span className="text-2xs text-fg-subtle shrink-0">built-in</span>}
             </div>
           ))}
@@ -160,5 +174,52 @@ export function PersonaTab({ onAssistantNameChanged }) {
         {msg && <div className="text-sm text-brand-deep dark:text-emerald-400">{msg}</div>}
       </Section>
     </div>
+  );
+}
+
+// What a persona is, how it differs from a role, and how the main agent uses
+// personas for sub-agents (owner request 2026-11-27: "explain the personas
+// properly"). `name` is the configured assistant name, never hard-coded.
+export function PersonaExplainer({ name }) {
+  return (
+    <section aria-labelledby="persona-explainer" className="rounded-xl border border-border bg-surface p-4 space-y-3 text-sm">
+      <h3 id="persona-explainer" className="font-medium text-fg">What is a persona?</h3>
+      <p className="text-fg-soft">
+        A persona is the <b>manner</b> {name} speaks and works in: a tone, a short list of rules (do / don&apos;t)
+        and the kind of work it is best at. It is not a different assistant. It is still {name}, with the same
+        memory, tools, models and settings; only the voice and the way it approaches a task change.
+      </p>
+      <dl className="grid gap-2 sm:grid-cols-2">
+        <div className="rounded-lg bg-bg/60 p-2.5">
+          <dt className="text-xs font-semibold uppercase tracking-wider text-fg-subtle">Roles: what it is doing</dt>
+          <dd className="mt-1 text-fg-soft">
+            The mode you pick in the composer. <b>Imperator</b> (Agent) acts with tools, <b>Scriba</b> (Chat) only
+            talks, <b>Architectus</b> (Setup) configures the app, and <b>Legatus</b> is a sub-agent doing delegated work.
+          </dd>
+        </div>
+        <div className="rounded-lg bg-bg/60 p-2.5">
+          <dt className="text-xs font-semibold uppercase tracking-wider text-fg-subtle">Personas: how it does it</dt>
+          <dd className="mt-1 text-fg-soft">
+            The character on top of any role. Caesar is decisive and plans campaigns, Cicero persuades, Augustus
+            organises, Seneca advises, Aurelius reviews. The default persona is plain {name}.
+          </dd>
+        </div>
+      </dl>
+      <div className="space-y-1.5 text-fg-soft">
+        <p><b>Your persona.</b> The one you choose below (or on the sidebar rail) shapes every reply in your chats.</p>
+        <p>
+          <b>Switching in the middle of a chat.</b> Your next message is answered by the new persona; a line in
+          the chat marks where it changed. Earlier replies stay as they were, and the conversation, memory,
+          tools and model carry on unchanged: only the manner of the replies changes. It applies to every chat,
+          and a reply already being written finishes in the old persona.
+        </p>
+        <p>
+          <b>Personas for sub-agents.</b> When Imperator delegates work, it can give each Legatus the persona whose
+          strength fits the job, for example Cicero to draft a persuasive email or Seneca to weigh the risks of a
+          plan. Open the side panel&apos;s <b>Runs</b> tab to see which persona each sub-agent used, the complete brief and
+          system prompt Imperator gave it, every step it took, its result, and its full transcript.
+        </p>
+      </div>
+    </section>
   );
 }

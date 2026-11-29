@@ -105,3 +105,287 @@ test("every icon main.js loads ships in resources/ and in the packaged files", (
     assert.ok(listed, `resources/${n} is packaged`);
   }
 });
+
+test("toast identity: release and dev never share an AUMID or CLSID", () => {
+  const { toastIdentity } = require("../src/toast");
+  const rel = toastIdentity(true);
+  const dev = toastIdentity(false);
+  assert.equal(rel.aumid, "com.namma.agent");
+  assert.equal(rel.displayName, "Namma Agent");
+  assert.equal(dev.displayName, "Namma Agent (Dev)");
+  assert.equal(rel.shortcut, `${rel.displayName}.lnk`);
+  assert.equal(dev.shortcut, `${dev.displayName}.lnk`);
+  assert.notEqual(rel.aumid, dev.aumid);
+  assert.notEqual(rel.clsid, dev.clsid);
+  const guid = /^\{[0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12}\}$/;
+  assert.match(rel.clsid, guid);
+  assert.match(dev.clsid, guid);
+});
+
+test("main.js pins the toast CLSID and writes it onto its shortcut", () => {
+  const src = require("fs").readFileSync(path.join(__dirname, "..", "src", "main.js"), "utf8");
+  assert.match(src, /setToastActivatorCLSID\(TOAST\.clsid\)/);
+  assert.match(src, /toastActivatorClsid: TOAST\.clsid/);
+  assert.match(src, /removeStrayShortcuts/);
+});
+
+test("right-click menu: spelling suggestions, add to dictionary, edit actions", () => {
+  const { buildContextMenuTemplate, MAX_SUGGESTIONS } = require("../src/contextMenu");
+  const replaced = [];
+  const added = [];
+  const t = buildContextMenuTemplate({
+    isEditable: true, misspelledWord: "adf", dictionarySuggestions: ["ad", "add", "adz", "ado", "ads", "adj"],
+    editFlags: { canUndo: true, canRedo: false, canCut: true, canCopy: true, canPaste: true, canSelectAll: true },
+  }, { replaceMisspelling: (w) => replaced.push(w), addToDictionary: (w) => added.push(w) });
+  const labels = t.map((i) => i.label || i.type);
+  assert.deepEqual(labels.slice(0, MAX_SUGGESTIONS), ["ad", "add", "adz", "ado", "ads"]);
+  assert.ok(labels.includes("Add to dictionary"));
+  for (const want of ["Undo", "Redo", "Cut", "Copy", "Paste", "Select all"]) assert.ok(labels.includes(want), want);
+  t[1].click();
+  t.find((i) => i.label === "Add to dictionary").click();
+  assert.deepEqual(replaced, ["add"]);
+  assert.deepEqual(added, ["adf"]);
+  assert.equal(t.find((i) => i.label === "Redo").enabled, false);
+  assert.notEqual(t[t.length - 1].type, "separator");
+});
+
+test("right-click menu: links and plain selections; nothing for an empty click", () => {
+  const { buildContextMenuTemplate } = require("../src/contextMenu");
+  const opened = [];
+  const link = buildContextMenuTemplate({ linkURL: "https://example.com", selectionText: "" }, { openExternal: (u) => opened.push(u) });
+  link[0].click();
+  assert.deepEqual(opened, ["https://example.com"]);
+  assert.ok(buildContextMenuTemplate({ linkURL: "javascript:alert(1)" }).every((i) => !/link/i.test(i.label || "")));
+  assert.deepEqual(buildContextMenuTemplate({ selectionText: "hi" }).map((i) => i.label), ["Copy", "Select all"]);
+  assert.deepEqual(buildContextMenuTemplate({}), []);
+  const src = require("fs").readFileSync(path.join(__dirname, "..", "src", "main.js"), "utf8");
+  assert.match(src, /attachContextMenu\(win/);
+});
+
+// ── Phase 8: remote mode (desktop as a client of a hosted agent) ──────────────
+
+test("pairing deep links only pass http(s) agents and code-shaped values", () => {
+  assert.deepEqual(parseDeepLink("namma://pair?url=https%3A%2F%2Fagent.example.com&code=ABCD2345"),
+    { type: "pair", url: "https://agent.example.com", code: "ABCD2345" });
+  assert.equal(parseDeepLink("namma://pair?url=file%3A%2F%2F%2Fc%3A%2Fx&code=ABCD2345"), null);
+  assert.equal(parseDeepLink("namma://pair?url=https%3A%2F%2Fa.example"), null);
+});
+
+test("remote: addresses are normalised the way people type them", () => {
+  const { normalizeUrl } = require("../src/remote");
+  assert.equal(normalizeUrl("192.168.1.20:8000"), "http://192.168.1.20:8000");
+  assert.equal(normalizeUrl("agent.example.com/"), "https://agent.example.com");
+  assert.equal(normalizeUrl("https://agent.example.com/namma/"), "https://agent.example.com/namma");
+  assert.equal(normalizeUrl("ftp://x"), "");
+  assert.equal(normalizeUrl(""), "");
+});
+
+function fakeFetch(routes) {
+  const seen = [];
+  const impl = async (url, opts = {}) => {
+    seen.push({ url, opts });
+    const path = new URL(url).pathname;
+    const [status, body] = routes[path] || [404, { error: "nope" }];
+    return { status, text: async () => JSON.stringify(body) };
+  };
+  return { impl, seen };
+}
+
+test("remote: pairing exchanges the code for this computer's key", async () => {
+  const { pairRemote } = require("../src/remote");
+  const f = fakeFetch({
+    "/api/gateway/info": [200, { product: "namma-agent", name: "Jarvis" }],
+    "/api/devices/pair": [200, { ok: true, token: "nmd_x", device: { id: "d1" }, name: "Jarvis" }],
+  });
+  const r = await pairRemote("agent.example.com", "ABCD-2345", "PC", { fetchImpl: f.impl });
+  assert.deepEqual(r, { ok: true, url: "https://agent.example.com", token: "nmd_x", deviceId: "d1", name: "Jarvis" });
+  const body = JSON.parse(f.seen[1].opts.body);
+  assert.equal(body.platform, "desktop");
+  assert.equal(body.code, "ABCD-2345");
+});
+
+test("remote: a non-Namma server or a bad code is reported, not trusted", async () => {
+  const { pairRemote } = require("../src/remote");
+  const other = fakeFetch({ "/api/gateway/info": [200, { hello: "world" }] });
+  assert.match((await pairRemote("x.example", "C", "PC", { fetchImpl: other.impl })).error, /isn't a Namma Agent/);
+  const bad = fakeFetch({
+    "/api/gateway/info": [200, { product: "namma-agent" }],
+    "/api/devices/pair": [400, { ok: false, error: "That pairing code is wrong or has expired." }],
+  });
+  assert.match((await pairRemote("x.example", "C", "PC", { fetchImpl: bad.impl })).error, /expired/);
+});
+
+test("remote: the backend stand-in sends the key and spots a revoked device", async () => {
+  const { RemoteBackend } = require("../src/remote");
+  const ok = fakeFetch({ "/api/config": [200, { assistant_name: "Jarvis" }] });
+  const b = new RemoteBackend({ url: "https://agent.example.com", token: "nmd_k", fetchImpl: ok.impl });
+  assert.equal(b.port, 443);
+  assert.equal(await b.waitHealthy(2000), true);
+  assert.equal(ok.seen[0].opts.headers["X-Namma-Token"], "nmd_k");
+  assert.deepEqual(b.requestFilter().urls, ["https://agent.example.com/*", "wss://agent.example.com/*"]);
+  const revoked = fakeFetch({ "/api/config": [401, { error: "unauthorized" }] });
+  const r = new RemoteBackend({ url: "http://10.0.0.2:8000", token: "nmd_k", fetchImpl: revoked.impl });
+  assert.equal(await r.waitHealthy(2000), false);
+  assert.match(r.tail(), /revoked/);
+});
+
+test("remote: the shell wires the connect page, tray switch and sealed key", () => {
+  const src = require("fs").readFileSync(path.join(__dirname, "..", "src", "main.js"), "utf8");
+  assert.match(src, /boot:connect/);
+  assert.match(src, /safeStorage\.encryptString/);
+  assert.match(src, /Hosted agent/);
+  assert.match(src, /This computer/);
+  const preload = require("fs").readFileSync(path.join(__dirname, "..", "src", "preload.js"), "utf8");
+  assert.match(preload, /connect: \(opts\)/);
+});
+
+// ── hosted mode: SSH tunnel + phone relay ───────────────────────────────────
+
+const { parseTarget, targetString, tunnelArgs, explain } = require("../src/ssh");
+const { PhoneRelay, upstreamHeaders, lanAddresses } = require("../src/relay");
+
+test("SSH targets are parsed strictly", () => {
+  assert.deepEqual(parseTarget("ubuntu@203.0.113.7"), { user: "ubuntu", host: "203.0.113.7", port: 22 });
+  assert.deepEqual(parseTarget("opc@vm.example.com:2222"), { user: "opc", host: "vm.example.com", port: 2222 });
+  assert.deepEqual(parseTarget("myvps"), { user: "", host: "myvps", port: 22 });
+  assert.equal(parseTarget("-oProxyCommand=evil"), null);   // never an ssh option
+  assert.equal(parseTarget("a b"), null);
+  assert.equal(parseTarget(""), null);
+  assert.equal(targetString({ user: "u", host: "h", port: 2222 }), "u@h:2222");
+});
+
+test("the tunnel forwards a loopback-only port and never prompts", () => {
+  const a = tunnelArgs(parseTarget("ubuntu@1.2.3.4:2222"), { keyFile: "C:/k.key", localPort: 50000, remotePort: 8000 });
+  assert.ok(a.includes("BatchMode=yes"));
+  assert.ok(a.includes("ExitOnForwardFailure=yes"));
+  assert.ok(a.includes("127.0.0.1:50000:127.0.0.1:8000"));
+  assert.deepEqual(a.slice(a.indexOf("-p"), a.indexOf("-p") + 2), ["-p", "2222"]);
+  assert.deepEqual(a.slice(a.indexOf("-i"), a.indexOf("-i") + 2), ["-i", "C:/k.key"]);
+  assert.equal(a[a.length - 1], "ubuntu@1.2.3.4");
+  assert.match(explain("ubuntu@1.2.3.4: Permission denied (publickey)."), /refused the SSH key/);
+});
+
+test("relayed requests are marked as forwarded (so the agent requires the phone's own key)", () => {
+  const h = upstreamHeaders({ host: "10.0.0.2:8765", connection: "keep-alive", "x-namma-token": "nmd_x" }, new URL("http://127.0.0.1:5000"), "10.0.0.9");
+  assert.equal(h.host, "127.0.0.1:5000");
+  assert.equal(h["x-forwarded-for"], "10.0.0.9");
+  assert.equal(h["x-namma-token"], "nmd_x");
+  assert.equal(h.connection, undefined);
+  const addrs = lanAddresses({ "Wi-Fi": [{ family: "IPv4", address: "192.168.1.20", internal: false }],
+    "vEthernet (WSL)": [{ family: "IPv4", address: "172.20.0.1", internal: false }], lo: [{ family: "IPv4", address: "127.0.0.1", internal: true }] });
+  assert.deepEqual(addrs, ["192.168.1.20", "172.20.0.1"]);
+});
+
+test("the relay forwards HTTP and WebSocket upgrades to the hosted agent", async () => {
+  const http = require("http");
+  const seen = [];
+  const upstream = http.createServer((req, res) => {
+    seen.push({ url: req.url, xff: req.headers["x-forwarded-for"], tok: req.headers["x-namma-token"] });
+    res.writeHead(200, { "content-type": "application/json" });
+    res.end(JSON.stringify({ ok: true, path: req.url }));
+  });
+  upstream.on("upgrade", (req, socket) => {
+    socket.write("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n");
+    socket.on("data", (d) => socket.write(d));   // echo
+    socket.on("end", () => socket.end());
+    socket.on("error", () => {});
+  });
+  await new Promise((r) => upstream.listen(0, "127.0.0.1", r));
+  const up = `http://127.0.0.1:${upstream.address().port}`;
+  const port = await new Promise((r) => { const s = net.createServer(); s.listen(0, "127.0.0.1", () => { const p = s.address().port; s.close(() => r(p)); }); });
+  const relay = new PhoneRelay({ getTarget: () => up });
+  relay._startDiscovery = () => {};            // no UDP in tests
+  const st = await relay.start(port);
+  assert.equal(st.enabled, true);
+  try {
+    const body = await new Promise((resolve, reject) => {
+      http.get({ host: "127.0.0.1", port, path: "/api/config?x=1", headers: { "x-namma-token": "nmd_phone" } }, (res) => {
+        let b = ""; res.on("data", (c) => { b += c; }); res.on("end", () => resolve(JSON.parse(b)));
+      }).on("error", reject);
+    });
+    assert.equal(body.path, "/api/config?x=1");
+    assert.equal(seen[0].tok, "nmd_phone");
+    assert.equal(seen[0].xff, "127.0.0.1");
+    const echoed = await new Promise((resolve, reject) => {
+      const s = net.connect(port, "127.0.0.1", () => {
+        s.write("GET /ws HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n");
+      });
+      let buf = "";
+      s.on("data", (d) => {
+        buf += d.toString();
+        if (buf.includes("101") && !buf.includes("ping")) s.write("ping");
+        if (buf.includes("ping")) { s.destroy(); resolve(buf); }
+      });
+      s.on("error", reject);
+    });
+    assert.match(echoed, /101 Switching Protocols/);
+  } finally {
+    await relay.stop();
+    upstream.closeAllConnections();
+    await new Promise((r) => upstream.close(r));
+  }
+});
+
+// ── hosted profile: keep it, reconnect on our own, several routes ───────────
+
+const hosted = require("../src/hosted");
+
+test("hosted: only a real login failure asks to reconfigure", () => {
+  for (const auth of ["The server refused the SSH key. Pick the key…", "This computer's key was revoked on the agent. Pair it again.",
+    "The server's SSH host key changed. If you rebuilt it…", "Key file not found: C:\k.pem", "No SSH client found. On Windows…"]) {
+    assert.equal(hosted.classifyFailure(auth), "auth", auth);
+  }
+  for (const transient of ["The server didn't answer on the SSH port. Is it running, and is port 22 open?",
+    "That server name doesn't resolve. Check the address.", "Can't reach https://agent.example.com: timed out",
+    "The agent answered HTTP 502.", "SSH couldn't set up the port forward.", ""]) {
+    assert.equal(hosted.classifyFailure(transient), "unreachable", transient);
+  }
+});
+
+test("hosted: routes try the last good one first and never a stale loopback tunnel", () => {
+  const remote = { via: "ssh", url: "http://127.0.0.1:64969", ssh: { target: "ubuntu@129.0.0.1" },
+    alt: ["https://agent.example.com", "http://192.168.1.20:8765", "http://127.0.0.1:8000"] };
+  assert.deepEqual(hosted.routeOrder(remote).map(hosted.routeKey),
+    ["ssh:ubuntu@129.0.0.1", "direct:https://agent.example.com", "direct:http://192.168.1.20:8765"]);
+  // Off home Wi-Fi the public address worked last: it goes first next time.
+  const moved = { ...remote, lastRoute: "direct:https://agent.example.com" };
+  assert.equal(hosted.routeKey(hosted.routeOrder(moved)[0]), "direct:https://agent.example.com");
+  // A direct profile set up on the LAN still learns the public address.
+  const lan = { via: "direct", url: "http://192.168.1.20:8765", alt: ["https://agent.example.com", "http://192.168.1.20:8765"] };
+  assert.deepEqual(hosted.routeOrder(lan).map(hosted.routeKey), ["direct:http://192.168.1.20:8765", "direct:https://agent.example.com"]);
+  assert.deepEqual(hosted.routeOrder(null), []);
+});
+
+test("hosted: other addresses come from the agent's gateway URLs, public first", () => {
+  assert.deepEqual(hosted.altUrlsFrom({ public: "https://agent.example.com/", lan: ["http://192.168.1.20:8765", "http://127.0.0.1:8000"] }),
+    ["https://agent.example.com", "http://192.168.1.20:8765"]);
+  assert.deepEqual(hosted.altUrlsFrom({ public: "", lan: [] }), []);
+  assert.deepEqual(hosted.altUrlsFrom(null), []);
+  assert.deepEqual(hosted.altUrlsFrom({ public: "ftp://x", lan: "nope" }), []);
+});
+
+test("hosted: switching to this computer keeps the hosted profile; old settings boot hosted", () => {
+  assert.equal(hosted.bootMode({ hostMode: "local", remote: { url: "x" } }), "local");
+  assert.equal(hosted.bootMode({ hostMode: "hosted", remote: { url: "x" } }), "hosted");
+  assert.equal(hosted.bootMode({ hostMode: "hosted", remote: null }), "local");
+  assert.equal(hosted.bootMode({ remote: { url: "x" } }), "hosted");      // before hostMode existed
+  assert.equal(hosted.bootMode({}), "local");
+});
+
+test("hosted: reconnect backs off to every 30 seconds", () => {
+  assert.deepEqual([0, 1, 2, 3, 4, 5, 20].map(hosted.retryDelay), [3, 6, 12, 24, 30, 30, 30]);
+});
+
+test("hosted: the shell keeps the profile on 'use this computer' and retries instead of re-setup", () => {
+  const src = require("fs").readFileSync(path.join(__dirname, "..", "src", "main.js"), "utf8");
+  const useLocal = src.slice(src.indexOf("async function useLocal()"), src.indexOf("async function useHosted()"));
+  assert.doesNotMatch(useLocal, /store\.set\("remote", null\)/);
+  assert.match(useLocal, /hostMode", "local"/);
+  assert.match(src, /reconnect\.html/);
+  assert.match(src, /bootFailure === "auth"/);
+  assert.match(src, /learnRoutes\(\)/);
+  assert.ok(require("fs").existsSync(path.join(__dirname, "..", "src", "pages", "reconnect.html")));
+  const preload = require("fs").readFileSync(path.join(__dirname, "..", "src", "preload.js"), "utf8");
+  assert.match(preload, /useHosted/);
+  assert.match(preload, /forgetHosted/);
+});

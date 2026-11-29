@@ -21,6 +21,7 @@ from namma_agent.comms.whatsapp import WhatsAppChannel, WhatsAppInbound
 from namma_agent.comms.whatsapp_qr import (
     WhatsAppQRChannel,
     WhatsAppQRInbound,
+    shared_channel,
     whatsapp_mode,
 )
 from namma_agent.core.logger import logger
@@ -28,8 +29,9 @@ from namma_agent.core.logger import logger
 
 def _make_whatsapp():
     """The WhatsApp channel for the selected backend: the QR-linked personal
-    session (``NAMMA_WHATSAPP_MODE=qr``) or the official Cloud API (default)."""
-    return WhatsAppQRChannel() if whatsapp_mode() == "qr" else WhatsAppChannel()
+    session (``NAMMA_WHATSAPP_MODE=qr``; one shared session per process, so a
+    rebuild never orphans a live link) or the official Cloud API (default)."""
+    return shared_channel() if whatsapp_mode() == "qr" else WhatsAppChannel()
 
 
 class CommsManager:
@@ -43,6 +45,10 @@ class CommsManager:
         self.slack = slack or SlackChannel()
         self.whatsapp = whatsapp or _make_whatsapp()
         self.signal = signal or SignalChannel()
+        # Phase 8: the linked-device inbox (phone app). The service swaps in a
+        # live AppInboxChannel bound to its DeviceStore; until then it's inert.
+        from namma_agent.core.devices import AppInboxChannel
+        self.app = AppInboxChannel(None)
         # Started pollable inbound bridges (Telegram, Signal).
         self._inbound: list[InboundBridge] = []
         # Webhook-driven bridges (Slack, WhatsApp): the server routes requests to them.
@@ -57,6 +63,7 @@ class CommsManager:
             "slack": self.slack,
             "whatsapp": self.whatsapp,
             "signal": self.signal,
+            "app": self.app,
         }
 
     @property
@@ -95,8 +102,28 @@ class CommsManager:
         self.telegram = TelegramChannel()
         self.discord = DiscordChannel()
         self.slack = SlackChannel()
-        self.whatsapp = _make_whatsapp()
+        self.switch_whatsapp()
         self.signal = SignalChannel()
+
+    def switch_whatsapp(self) -> None:
+        """Re-pick the WhatsApp backend after NAMMA_WHATSAPP_MODE changed.
+        Leaving QR mode closes the linked session (the link itself is kept and
+        resumes if QR mode comes back)."""
+        new = _make_whatsapp()
+        old = self.whatsapp
+        if old is new:
+            return
+        if isinstance(old, WhatsAppQRChannel):
+            old.set_message_handler(None)
+            old.stop()
+        self.whatsapp = new
+
+    def whatsapp_inbound_ready(self) -> bool:
+        """True while WhatsApp messages are being answered (the gateway runs
+        with a WhatsApp bridge attached)."""
+        if isinstance(self.whatsapp, WhatsAppQRChannel):
+            return any(b.channel_name == "whatsapp" for b in self._inbound)
+        return "whatsapp" in self._webhooks
 
     def send_each(self, text: str, channel: str = "all") -> list[str]:
         """Send to one named channel or 'all'; return the names that actually
@@ -116,14 +143,17 @@ class CommsManager:
     def start_inbound(self, on_message: Callable[..., tuple],
                       name: Optional[str] = None,
                       get_models: Optional[Callable[[], list]] = None,
-                      trust_for: Optional[Callable[[str], str]] = None) -> None:
+                      trust_for: Optional[Callable[[str], str]] = None,
+                      actions=None) -> None:
         """The single gateway: start every available *pollable* inbound bridge
         (Telegram, Signal, Discord bot, Slack Socket Mode) in this one process, and
         register the *webhook-driven* bridges (Slack Events API, WhatsApp) so the
         server can route requests to them. Idempotent.
 
         ``trust_for(channel_name)`` resolves each bridge's trust level (core.trust);
-        when omitted, the built-in per-channel defaults apply."""
+        when omitted, the built-in per-channel defaults apply. ``actions`` (a
+        comms.actions.ChannelActions) gives every bridge the Projects / Learning
+        Room / persona / memory / pairing commands."""
         if self._inbound or self._webhooks:
             return  # already started
         if trust_for is None:
@@ -150,6 +180,7 @@ class CommsManager:
             self._inbound.append(WhatsAppQRInbound(self.whatsapp, on_message, get_models=get_models))
         for bridge in self._inbound:
             bridge.trust = trust_for(bridge.channel_name)
+            bridge.actions = actions
             bridge.start()
 
         # Webhook-driven bridges are fed by the FastAPI server (no thread here).
@@ -160,6 +191,7 @@ class CommsManager:
             self._webhooks["whatsapp"] = WhatsAppInbound(self.whatsapp, on_message, get_models=get_models)
         for chan, bridge in self._webhooks.items():
             bridge.trust = trust_for(chan)
+            bridge.actions = actions
 
         # Greet on the interactive (pollable/socket) channels only — webhook bridges
         # aren't greeted to avoid noise/loops.

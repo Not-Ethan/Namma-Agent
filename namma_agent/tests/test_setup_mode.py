@@ -382,12 +382,66 @@ def test_guard_stays_quiet_when_the_model_did_request_it(monkeypatch):
     ])
     svc = _svc(prov)
     res = svc.run_turn("Configure GitHub for me", mode="setup")
+    # The setup planner opens the field before the model runs and offers it no
+    # tools this step, so a model that still calls request_secret is refused:
+    # exactly one card either way.
     assert res.content.count("```secret") == 1
 
 
-def test_guard_never_fires_outside_setup_mode(monkeypatch):
+def test_reflex_fires_in_agent_mode_too(monkeypatch):
+    """Owner report 2026-11-27: in Agent mode the model asked for the token in
+    chat. The secure-field reflex now covers Agent mode as well as Setup."""
     monkeypatch.delenv("GITHUB_PERSONAL_ACCESS_TOKEN", raising=False)
-    prov = _Script([LLMResponse(content="Sure, GitHub is a code host.")])
+    prov = _Script([LLMResponse(content="Send me your GitHub token and I'll register it.")])
     svc = _svc(prov)
-    res = svc.run_turn("Configure GitHub for me", mode="agent")
+    res = svc.run_turn("I would like to configure GitHub Mcp server", mode="agent")
+    assert "```secret" in res.content and "GITHUB_PERSONAL_ACCESS_TOKEN" in res.content
+    assert "request_secret" in res.tools_used
+
+
+def test_reflex_never_fires_in_chat_mode_or_without_setup_intent(monkeypatch):
+    monkeypatch.delenv("GITHUB_PERSONAL_ACCESS_TOKEN", raising=False)
+    svc = _svc(_Script([LLMResponse(content="Sure."), LLMResponse(content="A code host.")]))
+    assert "```secret" not in svc.run_turn("Configure GitHub for me", mode="chat").content
+    assert "```secret" not in svc.run_turn("What is GitHub?", mode="agent").content
+
+
+def test_reflex_follow_up_inherits_the_service_from_history(monkeypatch):
+    """'I can give you the token' names no service; the one named a turn
+    earlier still gets its secure field."""
+    monkeypatch.delenv("GITHUB_PERSONAL_ACCESS_TOKEN", raising=False)
+    prov = _Script([
+        LLMResponse(content="Which server do you want?"),
+        LLMResponse(content="Please send the GitHub Personal Access Token."),
+    ])
+    svc = _svc(prov)
+    first = svc.run_turn("tell me about the GitHub MCP server", mode="agent")
+    assert "```secret" not in first.content
+    res = svc.run_turn("I can give you the token", mode="agent", session_id=first.session_id)
+    assert "```secret" in res.content
+
+
+def test_reflex_skips_remote_channels(monkeypatch):
+    """The card only renders in the app, so Telegram & co. never get one."""
+    from namma_agent.core.interactive import reset_progress_sink, set_progress_sink
+    monkeypatch.delenv("GITHUB_PERSONAL_ACCESS_TOKEN", raising=False)
+    svc = _svc(_Script([LLMResponse(content="Send me the token.")]))
+    tok = set_progress_sink(lambda _t: None)
+    try:
+        res = svc.run_turn("Configure GitHub for me", mode="agent")
+    finally:
+        reset_progress_sink(tok)
     assert "```secret" not in res.content
+
+
+def test_provider_wizard_only_on_a_first_run(monkeypatch):
+    """Owner report 2026-11-27: after an update the provider wizard came back
+    although models were configured. It now shows only when none is."""
+    svc = _svc()
+    monkeypatch.setattr(svc, "provider_ready", lambda: False)
+    monkeypatch.setattr(svc, "configured_models", lambda: [])
+    st = svc.onboarding_status()
+    assert st["show_provider_onboarding"] is True and st["models_configured"] == 0
+    monkeypatch.setattr(svc, "configured_models", lambda: [{"id": "m", "provider": "openai"}])
+    st = svc.onboarding_status()
+    assert st["provider_ready"] is False and st["show_provider_onboarding"] is False

@@ -199,7 +199,11 @@ def test_media_streamed_inline_in_order():
 
     # The image markdown is in the canonical/persisted answer — the "Here's the
     # picture:" progress line is not (it lives in the activity timeline) …
-    assert result.content == f"{media_md}\n\nAnd that's the cycle."
+    # (The tool's "· [⬇ Download](…)" link stays out of the chat — the image
+    # viewer offers download; the caption stays. Owner report 2026-11-28.)
+    shown = "![Water cycle](/api/media/diagrams/x.png)\n\n*Water cycle*"
+    assert result.content == f"{shown}\n\nAnd that's the cycle."
+    assert "Download" not in "".join(chunks)
     # … and it was pushed through the token stream in place (between the preamble and
     # the closing line) so the learner sees it appear where it belongs.
     streamed = "".join(chunks)

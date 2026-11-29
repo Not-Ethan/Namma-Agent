@@ -58,7 +58,7 @@ DEFAULT_CONCURRENCY = 3
 DEFAULT_BACKGROUND_WORKERS = 2
 #: Step cap for a child when neither the parent nor the budget sets one.
 DEFAULT_STEPS = 25
-DEFAULT_SUMMARY_CHARS = 6000
+DEFAULT_SUMMARY_CHARS = 20000   # 6000 clipped two-item research reports mid-table (2026-11-27 run review)
 #: Most children one delegate_task call may ask for.
 MAX_TASKS = 8
 
@@ -98,19 +98,51 @@ def render_results(results: list[dict]) -> str:
     return "\n\n".join(blocks)
 
 
+def persona_manner(persona_id: str) -> dict:
+    """A persona's manner for a sub-agent: {id, name, title, portrait, tone,
+    dos, donts}. Raises ValueError naming the valid ids for an unknown one."""
+    from namma_agent.core.persona import get_persona_spec, list_personas
+    from namma_agent.core.rooms import crew_manner
+
+    # Faber's crew (Explorator, Censor, Probator, Scriptor — core/rooms.py) are
+    # built-in sub-agent personas, not user personas.
+    crew = crew_manner(persona_id)
+    if crew is not None:
+        return crew
+    spec = get_persona_spec(persona_id) if persona_id else None
+    if spec is None:
+        valid = ", ".join(p["id"] for p in list_personas())
+        raise ValueError(f"unknown persona {persona_id!r}; available: {valid}")
+    return {"id": spec["id"], "name": spec.get("name") or spec["id"],
+            "title": spec.get("title") or "", "portrait": spec.get("portrait"),
+            "tone": spec.get("tone") or "", "dos": list(spec.get("dos") or []),
+            "donts": list(spec.get("donts") or [])}
+
+
 class SubagentPersona:
     """The child's system prompt: its role, ONLY its own tools, and any skills
     the parent selected — not the main assistant's long preamble, which names
     tools the child doesn't have."""
 
     def __init__(self, parent_persona: Any, *, role: str, depth: int,
-                 tool_names: list[str], skills_text: str = "", can_delegate: bool = False):
+                 tool_names: list[str], skills_text: str = "", can_delegate: bool = False,
+                 manner: Optional[dict] = None):
         self.id = getattr(parent_persona, "id", "core")
-        self.name = getattr(parent_persona, "name", "the assistant")
+        self.name = getattr(parent_persona, "name", "") or ""
+        if not self.name or "{" in self.name:
+            # A persona loaded without a display name still says "{name}".
+            from namma_agent.config import assistant_name
+            self.name = assistant_name()
         self.role, self.depth = role, depth
         self.tool_names = tool_names
         self.skills_text = skills_text
         self.can_delegate = can_delegate
+        # A named persona the main agent assigned to this child (2026-11-27):
+        # {id, name, title, tone, dos, donts}. The child works in that
+        # persona's manner; it is still {name}'s sub-agent, not a new name.
+        self.manner = manner or None
+        if self.manner:
+            self.id = self.manner["id"]
 
     def system_prompt(self, **_ignored: Any) -> str:
         from namma_agent.core.persona import _TEMPORAL_POLICY
@@ -134,6 +166,31 @@ class SubagentPersona:
                 "with delegate_task (pass tasks[] to run up to 3 in parallel, each with "
                 "the context it needs). Your sub-agents are leaves and can't delegate "
                 "further. Merge their results into one report.")
+        if any(t in self.tool_names for t in ("web_search", "web_extract", "web_crawl")):
+            # Evidence discipline for anything answered from the web (the
+            # 2026-11-27 run review): cite the exact page, say what kind of
+            # source it is, and never pass a weaker source off as the one asked for.
+            parts.append(
+                "EVIDENCE: cite the specific page that supports each claim (a release "
+                "entry, a docs section, an article), not a homepage or repository root. "
+                "Say what kind of source it is when it matters: official docs, release "
+                "notes, vendor benchmark or case study, independent benchmark or write-up. "
+                "If the brief asks for a kind of evidence you couldn't find, write \"not "
+                "found\" for it; never substitute a weaker source as if it were that kind. "
+                "Label estimates and calculations as such, with their assumptions.")
+        if self.manner:
+            m = self.manner
+            label = m["name"] + (f", {m['title']}" if m.get("title") else "")
+            lines = [f"PERSONA: the main agent assigned you the persona {label}. Do the work, "
+                     f"and write your report, in that manner. You are still a sub-agent of "
+                     f"{self.name}, not a new assistant."]
+            if m.get("tone"):
+                lines.append(f"Tone: {m['tone']}.")
+            if m.get("dos"):
+                lines.append("Do:\n" + "\n".join(f"- {d}" for d in m["dos"]))
+            if m.get("donts"):
+                lines.append("Don't:\n" + "\n".join(f"- {d}" for d in m["donts"]))
+            parts.append("\n".join(lines).replace("{name}", self.name))
         if self.skills_text:
             parts.append("SKILLS (procedures selected for you — follow them):\n"
                          + self.skills_text)
@@ -279,6 +336,7 @@ class DelegationManager:
             "role": str(args.get("role") or LEAF).strip().lower(),
             "budget": args.get("budget") or {},
             "name": str(args.get("name") or "").strip(),
+            "persona": str(args.get("persona") or "").strip().lower(),
         }
         raw_tasks = args.get("tasks") or []
         if not isinstance(raw_tasks, list):
@@ -289,7 +347,7 @@ class DelegationManager:
             if isinstance(item, str):
                 spec["goal"] = item.strip()
             elif isinstance(item, dict):
-                for key in ("goal", "context", "toolsets", "skills", "role", "budget", "name"):
+                for key in ("goal", "context", "toolsets", "skills", "role", "budget", "name", "persona"):
                     if item.get(key) not in (None, "", []):
                         spec[key] = item[key]
                 if not item.get("goal") and item.get("task"):
@@ -317,6 +375,9 @@ class DelegationManager:
             if not isinstance(spec["budget"], dict):
                 raise ValueError("'budget' must be an object like {\"max_steps\": 10}")
             spec["name"] = (spec["name"] or spec["goal"])[:60]
+            spec["persona"] = str(spec.get("persona") or "").strip().lower()
+            if spec["persona"]:
+                spec["_manner"] = persona_manner(spec["persona"])   # raises on an unknown id
         return specs
 
     def _skills_text(self, names: list) -> str:
@@ -350,12 +411,21 @@ class DelegationManager:
             "session_id": session_id or None, "child_session_id": None,
             "tools_used": [], "steps": 0, "current_tool": "",
             "meta": {"toolsets": spec["toolsets"], "skills": spec["skills"],
-                     "budget": spec["budget"], "context": spec["context"][:2000]},
+                     "budget": spec["budget"], "context": spec["context"][:2000],
+                     **({"persona": {k: spec["_manner"].get(k) for k in ("id", "name", "title", "portrait")}}
+                        if spec.get("_manner") else {})},
             "created_at": _now(), "started_at": None, "finished_at": None,
             "_cancel": threading.Event(), "_spec": spec,
         }
         if run["root_id"] is None:
             run["root_id"] = run["id"]
+        # The prompt this run answers: a nested run inherits its parent's.
+        from namma_agent.core.interactive import get_current_prompt
+        prompt = ({"turn_id": parent["meta"].get("prompt_turn_id"), "text": parent["meta"].get("prompt_text", "")}
+                  if parent and parent.get("meta", {}).get("prompt_turn_id") else get_current_prompt())
+        if prompt and prompt.get("turn_id"):
+            run["meta"]["prompt_turn_id"] = prompt["turn_id"]
+            run["meta"]["prompt_text"] = prompt.get("text", "")
         with self._lock:
             self._runs[run["id"]] = run
         self._persist(run)
@@ -402,23 +472,36 @@ class DelegationManager:
             run["current_tool"] = payload.get("tool") or ""
             run["steps"] = int(run.get("steps") or 0) + 1
             trail.append({"tool": run["current_tool"], "args": self._preview(payload.get("args") or {}),
-                          "status": "running", "at": _now()})
+                          "status": "running", "at": _now(), "call_id": payload.get("call_id") or ""})
             del trail[:-self.TRAIL_MAX]
             self._emit(run)
         elif event == "tool_finished":
             run["current_tool"] = ""
             tool = payload.get("tool") or ""
-            for step in reversed(trail):
-                if step.get("status") == "running" and step.get("tool") == tool:
-                    step["status"] = "ok" if payload.get("ok", True) else "error"
-                    step["result"] = self._preview(payload.get("summary") or "", 200)
-                    break
+            # By call id (parallel calls all start before any finishes), else
+            # the oldest running step of that tool, never the newest.
+            cid = payload.get("call_id") or ""
+            running = [st for st in trail if st.get("status") == "running" and st.get("tool") == tool]
+            match = [st for st in running if cid and st.get("call_id") == cid] or running[:1]
+            for step in match:
+                step["status"] = "ok" if payload.get("ok", True) else "error"
+                step["result"] = self._preview(payload.get("summary") or "", 200)
             self._persist(run)
             self._emit(run)          # the UI would otherwise show a stale "running X"
 
+    @property
+    def max_steps(self) -> int:
+        """Settings → Behavior "Sub-agent step limit" (``delegation.max_steps``); 0 = follow the main agent."""
+        try:
+            return max(0, int((self.config.get("delegation") or {}).get("max_steps", 0) or 0))
+        except (TypeError, ValueError):
+            return 0
+
     def _step_limit(self, spec: dict) -> int:
+        # Own setting first, else the main agent's limit, else the default. A model's
+        # budget.max_steps can only lower it.
         parent_limit = int(getattr(self.parent_agent, "tool_loop_limit", 0) or 0)
-        limit = parent_limit if parent_limit > 0 else DEFAULT_STEPS
+        limit = self.max_steps or (parent_limit if parent_limit > 0 else DEFAULT_STEPS)
         try:
             wanted = int((spec.get("budget") or {}).get("max_steps") or 0)
         except (TypeError, ValueError):
@@ -444,7 +527,8 @@ class DelegationManager:
                 getattr(self.parent_agent, "persona", None), role=spec["role"],
                 depth=run["depth"], tool_names=registry.names(),
                 skills_text=spec.get("_skills_text", ""),
-                can_delegate="delegate_task" in registry)
+                can_delegate="delegate_task" in registry,
+                manner=spec.get("_manner"))
             child = Agent(provider, registry, self.db, persona=persona,
                           tool_loop_limit=self._step_limit(spec), max_history_turns=4,
                           compact_history=False, verify_after_writes=False)
@@ -462,12 +546,32 @@ class DelegationManager:
                 message += f"\n\nCONTEXT FROM THE MAIN AGENT:\n{spec['context']}"
             # The exact brief the sub-agent received, for the UI.
             run["meta"]["prompt"] = message[:6000]
+            # ...and the complete system prompt it ran under (role, tools,
+            # persona manner, skills), so the Runs pane shows everything the
+            # main agent gave it.
+            run["meta"]["system_prompt"] = persona.system_prompt()[:12000]
             run["meta"]["step_limit"] = self._step_limit(spec)
+            t0 = time.monotonic()
             result = child.process_turn(
                 message, session_id=run["child_session_id"],
+                # A no-op token sink: the child streams, so its time to first
+                # token is measured like a chat reply's.
+                on_token=lambda _t: None,
                 should_cancel=lambda: cancel.is_set() or bool(parent_cancel and parent_cancel()),
                 emit=lambda e, p: self._child_event(run, e, p))
             run["tools_used"] = list(result.tools_used)
+            # The run's footer in the Runs pane: tokens, time to first token,
+            # wall time, and the budget it ran under.
+            from namma_agent.core.providers.base import usage_tokens
+            u = result.usage or {}
+            run["meta"]["stats"] = {
+                "tokens": usage_tokens(u),
+                "input": int(u.get("input_tokens") or 0), "output": int(u.get("output_tokens") or 0),
+                "cached": int(u.get("cache_read_tokens") or 0),
+                "ttft": round(result.ttft, 2) if result.ttft is not None else None,
+                "seconds": round(time.monotonic() - t0, 1),
+                "max_tokens": int(child.turn_token_budget or 0),
+            }
             reason = result.exit_reason or "completed"
             status = {"completed": "completed", "cancelled": "cancelled"}.get(reason, "partial")
             self._finish(run, status, reason, result.content or "")

@@ -62,7 +62,9 @@ describe("Roman personas", () => {
     const caesar = await screen.findByRole("radio", { name: "Persona: Caesar, Dictator" });
     expect(caesar.getAttribute("aria-checked")).toBe("true");
     expect(caesar.querySelector("img").getAttribute("src")).toBe("/brand/personas/caesar.svg");
-    await waitFor(() => expect(screen.getByRole("radio", { name: "Persona: Aria" }).textContent).toBe("AR"));
+    // 2026-11-27: the default persona shows the brand logo, not a monogram.
+    await waitFor(() => expect(screen.getByRole("radio", { name: "Persona: Aria" })
+      .querySelector('[data-portrait="logo"]')).not.toBeNull());
   });
 });
 

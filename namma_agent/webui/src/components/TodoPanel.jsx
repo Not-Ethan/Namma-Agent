@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { IconChevronDown, IconChevronUp, IconCircleCheck, IconListCheck, IconLoader2 } from "@tabler/icons-react";
+import { IconChevronDown, IconChevronUp, IconCircleCheck, IconListCheck, IconLoader2, IconPlayerPause } from "@tabler/icons-react";
 
 // The agent's live TODO plan, docked above the message bar. Driven entirely by
 // `todo_updated` events from the update_todos tool: the list is a full-state
@@ -7,7 +7,9 @@ import { IconChevronDown, IconChevronUp, IconCircleCheck, IconListCheck, IconLoa
 // bar shows "Todos (x/X done)" left + an expand arrow right; expanded, the list
 // scrolls inside a safety height (like the composer) so a huge plan never pushes
 // the message bar off screen.
-export default function TodoPanel({ todos = [] }) {
+// `working` is false once no turn is running in the chat: a step still marked
+// in progress then shows a static "paused" marker instead of spinning forever.
+export default function TodoPanel({ todos = [], working = true }) {
   const [collapsed, setCollapsed] = useState(false);
   if (!todos.length) return null;
   const done = todos.filter((t) => t.status === "done").length;
@@ -31,11 +33,11 @@ export default function TodoPanel({ todos = [] }) {
         <ul className="max-h-[200px] overflow-y-auto px-3.5 pb-2.5 space-y-1">
           {todos.map((t, i) => (
             <li key={i}>
-              <TodoRow item={t} />
+              <TodoRow item={t} working={working} />
               {(t.subtasks || []).length > 0 && (
                 <ul className="ml-6 mt-1 space-y-1">
                   {t.subtasks.map((s, j) => (
-                    <li key={j}><TodoRow item={s} small /></li>
+                    <li key={j}><TodoRow item={s} small working={working} /></li>
                   ))}
                 </ul>
               )}
@@ -47,11 +49,11 @@ export default function TodoPanel({ todos = [] }) {
   );
 }
 
-function TodoRow({ item, small }) {
+function TodoRow({ item, small, working }) {
   const { text, status } = item;
   return (
     <div className={`flex items-start gap-2 ${small ? "text-sm" : "text-base"}`}>
-      <span className={`shrink-0 ${small ? "mt-[3px]" : "mt-[2.5px]"}`}><StatusIcon status={status} small={small} /></span>
+      <span className={`shrink-0 ${small ? "mt-[3px]" : "mt-[2.5px]"}`}><StatusIcon status={status} small={small} working={working} /></span>
       <span className={
         status === "done"
           ? "line-through text-fg-subtle"
@@ -65,11 +67,17 @@ function TodoRow({ item, small }) {
   );
 }
 
-function StatusIcon({ status, small }) {
+function StatusIcon({ status, small, working = true }) {
   const s = small ? 12 : 14;
   if (status === "done") {
     return (
       <IconCircleCheck size={s} stroke={2.2} className="text-emerald-500" aria-hidden="true" />
+    );
+  }
+  if (status === "in_progress" && !working) {
+    // The turn ended with this step unfinished: paused, not spinning.
+    return (
+      <IconPlayerPause size={s} stroke={2.2} className="text-fg-subtle" aria-label="paused" data-testid="todo-paused" />
     );
   }
   if (status === "in_progress") {

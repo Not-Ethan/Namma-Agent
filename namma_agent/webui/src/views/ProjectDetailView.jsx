@@ -6,6 +6,7 @@ import {
   updateProject, uploadProjectDocument,
 } from "../api.js";
 import { IconPencil, IconTrash, IconX } from "@tabler/icons-react";
+import CodingAgentPanel from "../components/rooms/CodingAgentPanel.jsx";
 
 const MAX_DOCS = 25;
 
@@ -13,7 +14,7 @@ const MAX_DOCS = 25;
 // chats, and a button to start a new chat inside the project.
 export default function ProjectDetailView() {
   const { id } = useParams();
-  const { openChat, refreshProjects, confirmAction } = useOutletContext();
+  const { openChat, refreshProjects, confirmAction, sendToSession } = useOutletContext();
   const navigate = useNavigate();
   const [data, setData] = useState(null);
   const [memDraft, setMemDraft] = useState("");
@@ -88,6 +89,9 @@ export default function ProjectDetailView() {
                           className="text-fg-muted mt-1 text-base" multiline
                           placeholder="Add a short brief so I always keep the right context…" />
           </div>
+
+          {/* Phase 13: the locked coding agent (Faber / Mensor) and its workspace */}
+          <CodingAgentPanel projectId={id} openChat={openChat} sendToSession={sendToSession} onChanged={load} />
 
           {/* Documents (multi-document knowledge base) */}
           <DocumentsPanel projectId={id} documents={documents} onChanged={load}

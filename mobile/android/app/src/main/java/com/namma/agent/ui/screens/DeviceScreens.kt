@@ -1,0 +1,377 @@
+package com.namma.agent.ui.screens
+
+import android.content.Intent
+import android.net.Uri
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.systemBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExposedDropdownMenuBox
+import androidx.compose.material3.ExposedDropdownMenuDefaults
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.MenuAnchorType
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.RadioButton
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import com.namma.agent.LocalApp
+import com.namma.agent.data.b
+import com.namma.agent.data.i
+import com.namma.agent.data.jsonOf
+import com.namma.agent.data.l
+import com.namma.agent.data.objs
+import com.namma.agent.data.s
+import com.namma.agent.data.strings
+import com.namma.agent.data.a
+import com.namma.agent.ui.Nav
+import com.namma.agent.ui.chat.DeskButton
+import com.namma.agent.ui.components.ChatBackdrop
+import com.namma.agent.ui.components.ConfirmDialog
+import com.namma.agent.ui.components.EmptyState
+import com.namma.agent.ui.components.ListRow
+import com.namma.agent.ui.components.Medallion
+import com.namma.agent.ui.components.RowGroup
+import com.namma.agent.ui.components.SectionLabel
+import com.namma.agent.ui.components.T
+import com.namma.agent.ui.components.TextInputDialog
+import com.namma.agent.ui.rememberActions
+import com.namma.agent.ui.rememberLoaded
+import com.namma.agent.ui.theme.NammaTheme
+import kotlinx.coroutines.launch
+import kotlinx.serialization.json.JsonObject
+
+// Screens for the agent running ON this phone (no desktop / VPS behind it).
+
+/** Add a model the phone calls directly: provider → key → model (listed live) → test. */
+@Composable
+fun DeviceModelSetup(onDone: () -> Unit, onCancel: (() -> Unit)?, firstRun: Boolean = false) {
+    val app = LocalApp.current
+    val t = NammaTheme.tokens
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val presets = remember { app.device.settings().objs("presets") }
+    var preset by rememberSaveable { mutableStateOf(presets.first().s("id")) }
+    val p = presets.first { it.s("id") == preset }
+    var baseUrl by rememberSaveable(preset) { mutableStateOf(p.s("base_url")) }
+    var key by rememberSaveable { mutableStateOf("") }
+    var showKey by remember { mutableStateOf(false) }
+    var model by rememberSaveable(preset) { mutableStateOf("") }
+    var label by rememberSaveable { mutableStateOf("") }
+    var found by remember { mutableStateOf<List<String>>(emptyList()) }
+    var busy by remember { mutableStateOf("") }
+    var error by remember { mutableStateOf<String?>(null) }
+    var modelMenu by remember { mutableStateOf(false) }
+    var presetMenu by remember { mutableStateOf(false) }
+
+    fun listModels() {
+        busy = "list"; error = null
+        scope.launch {
+            val r = app.device.let { com.namma.agent.device.DeviceApi(it) }
+                .post("/api/device/models/list", jsonOf("type" to p.s("type"), "base_url" to baseUrl, "api_key" to key))
+            busy = ""
+            if (r.b("ok")) { found = r.a("models").strings(); if (found.isEmpty()) error = "The provider listed no models — type the model's id." ; else modelMenu = true }
+            else error = r.s("error")
+        }
+    }
+
+    fun save() {
+        busy = "save"; error = null
+        scope.launch {
+            val api = com.namma.agent.device.DeviceApi(app.device)
+            val r = api.post("/api/device/models", jsonOf("action" to "add", "provider" to p.s("id"), "type" to p.s("type"),
+                "base_url" to baseUrl, "model" to model, "label" to label, "api_key" to key))
+            if (!r.b("ok")) { busy = ""; error = r.s("error").ifBlank { "Couldn't save." }; return@launch }
+            val test = api.post("/api/device/models/test", jsonOf("id" to r.s("id")))
+            busy = ""
+            if (test.b("ok")) { app.refreshConfig(); onDone() }
+            else {
+                // Keep it (the key may just be rate-limited) but say what happened.
+                error = "Saved, but the test call failed: ${test.s("error")}"
+                app.refreshConfig()
+            }
+        }
+    }
+
+    Box(Modifier.fillMaxSize()) {
+        if (firstRun) ChatBackdrop(mode = "setup", page = true)
+        Column(
+            Modifier.fillMaxSize().systemBarsPadding().imePadding().verticalScroll(rememberScrollState()).padding(horizontal = 22.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            if (onCancel != null) IconButton(onClick = onCancel) { Icon(T.ArrowLeft, "Back") } else Spacer(Modifier.size(20.dp))
+            if (firstRun) Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) { Medallion(72.dp, solid = true) }
+            Text(if (firstRun) "Give ${app.device.assistantName()} a brain" else "Add a model", style = MaterialTheme.typography.headlineSmall,
+                textAlign = if (firstRun) TextAlign.Center else TextAlign.Start, modifier = Modifier.fillMaxWidth().semantics { heading() })
+            Text("The agent on this phone calls the model provider directly with your API key. The key is sealed with this phone's keystore and never leaves it except to the provider.",
+                style = MaterialTheme.typography.bodyMedium, color = t.fgMuted)
+
+            ExposedDropdownMenuBox(expanded = presetMenu, onExpandedChange = { presetMenu = it }) {
+                OutlinedTextField(p.s("label"), {}, readOnly = true, label = { Text("Provider") },
+                    trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(presetMenu) },
+                    modifier = Modifier.fillMaxWidth().menuAnchor(MenuAnchorType.PrimaryNotEditable))
+                ExposedDropdownMenu(expanded = presetMenu, onDismissRequest = { presetMenu = false }) {
+                    presets.forEach { o ->
+                        DropdownMenuItem(text = { Text(o.s("label")) }, onClick = { preset = o.s("id"); found = emptyList(); presetMenu = false })
+                    }
+                }
+            }
+            if (p.s("id") == "custom" || p.s("base_url").isBlank()) {
+                OutlinedTextField(baseUrl, { baseUrl = it.trim() }, label = { Text("Base URL (OpenAI-compatible)") },
+                    placeholder = { Text("https://my-server.example.com/v1") }, singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri), modifier = Modifier.fillMaxWidth())
+            }
+            OutlinedTextField(key, { key = it.trim() }, label = { Text(if (p.b("needs_key")) "API key" else "API key (if it needs one)") },
+                singleLine = true, visualTransformation = if (showKey) VisualTransformation.None else PasswordVisualTransformation(),
+                trailingIcon = { IconButton(onClick = { showKey = !showKey }) { Icon(if (showKey) T.EyeOff else T.Eye, if (showKey) "Hide key" else "Show key") } },
+                modifier = Modifier.fillMaxWidth())
+            if (p.s("key_url").isNotBlank()) TextButton(onClick = {
+                runCatching { ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(p.s("key_url")))) }
+            }) { Text("Get a key ↗") }
+
+            Box {
+                OutlinedTextField(model, { model = it.trim() }, label = { Text("Model") }, singleLine = true,
+                    placeholder = { Text("Tap the list to see this key's models") },
+                    trailingIcon = {
+                        if (busy == "list") CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                        else IconButton(onClick = { listModels() }, enabled = baseUrl.isNotBlank() && (key.isNotBlank() || !p.b("needs_key"))) {
+                            Icon(T.ListDetails, "List this provider's models")
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth())
+                androidx.compose.material3.DropdownMenu(modelMenu, { modelMenu = false }, modifier = Modifier.heightIn(max = 360.dp)) {
+                    found.forEach { id -> DropdownMenuItem(text = { Text(id) }, onClick = { model = id; modelMenu = false }) }
+                }
+            }
+            OutlinedTextField(label, { label = it.take(40) }, label = { Text("Name (optional)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+            error?.let { Text(it, color = t.danger, style = MaterialTheme.typography.bodyMedium) }
+            DeskButton(if (busy == "save") "Saving and testing…" else "Save and test", icon = T.Check,
+                enabled = busy.isEmpty() && model.isNotBlank() && baseUrl.isNotBlank() && (key.isNotBlank() || !p.b("needs_key")),
+                modifier = Modifier.fillMaxWidth()) { save() }
+            if (error?.startsWith("Saved") == true) TextButton(onClick = onDone, modifier = Modifier.fillMaxWidth()) { Text("Continue anyway") }
+            if (firstRun && onCancel == null) TextButton(onClick = onDone, modifier = Modifier.fillMaxWidth()) { Text("Later") }
+            Spacer(Modifier.size(24.dp))
+        }
+    }
+}
+
+@Composable
+fun DeviceModelSettings(nav: Nav) {
+    val app = LocalApp.current
+    val t = NammaTheme.tokens
+    val actions = rememberActions()
+    val data = rememberLoaded { it.get("/api/device/settings") }
+    var adding by remember { mutableStateOf(false) }
+    var removing by remember { mutableStateOf<JsonObject?>(null) }
+    if (adding) { DeviceModelSetup(onDone = { adding = false; data.reload() }, onCancel = { adding = false }); return }
+    SubScreen("Model", nav, subtitle = "On this phone") {
+        Body(data) { s ->
+            val active = s.s("active_model")
+            LazyColumn(contentPadding = PaddingValues(bottom = 40.dp)) {
+                item { Hint("Models the agent on this phone can call. New chats use the default; switch any chat from the composer.") }
+                item {
+                    RowGroup {
+                        val models = s.objs("models")
+                        if (models.isEmpty()) ListRow("No model yet", "Add one to start chatting", T.Cpu)
+                        models.forEach { m ->
+                            Row(Modifier.fillMaxWidth().heightIn(min = 60.dp).selectable(m.s("id") == active, role = Role.RadioButton) {
+                                actions.run("Default model updated", after = { data.reload(); app.refreshConfig() }) {
+                                    it.post("/api/device/models", jsonOf("action" to "activate", "id" to m.s("id")))
+                                }
+                            }.padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                                RadioButton(m.s("id") == active, null)
+                                Spacer(Modifier.width(10.dp))
+                                Column(Modifier.weight(1f)) {
+                                    Text(m.s("label").ifBlank { m.s("model") }, style = MaterialTheme.typography.bodyLarge)
+                                    Text(listOf(m.s("provider"), m.s("model"), if (m.b("key_set")) "key sealed" else "no key").filter { it.isNotBlank() }
+                                        .joinToString(" · "), style = MaterialTheme.typography.bodySmall, color = t.fgMuted)
+                                }
+                                IconButton(onClick = { removing = m }) { Icon(T.Trash, "Remove ${m.s("label").ifBlank { m.s("model") }}", tint = t.fgSubtle) }
+                            }
+                        }
+                    }
+                }
+                item { DeskButton("Add a model", icon = T.Plus, modifier = Modifier.fillMaxWidth().padding(16.dp)) { adding = true } }
+            }
+        }
+    }
+    removing?.let { m ->
+        ConfirmDialog("Remove ${m.s("label").ifBlank { m.s("model") }}?", "Its key is deleted from this phone.", "Remove", destructive = true,
+            onConfirm = { actions.run("Removed", after = { data.reload(); app.refreshConfig() }) { it.post("/api/device/models", jsonOf("action" to "remove", "id" to m.s("id"))) } },
+            onDismiss = { removing = null })
+    }
+}
+
+private val GROUP_LABELS = linkedMapOf(
+    "device" to "This phone", "web" to "Web", "files" to "Files (private workspace)", "apps" to "Apps (you confirm in the app)",
+    "reminders" to "Notifications & reminders", "memory" to "Memory", "planning" to "Planning", "agents" to "Sub-agents",
+)
+
+@Composable
+fun DeviceToolsSettings(nav: Nav) {
+    val actions = rememberActions()
+    val t = NammaTheme.tokens
+    val data = rememberLoaded { it.get("/api/device/settings") }
+    SubScreen("Phone tools", nav, subtitle = "What the agent can do on this phone") {
+        Body(data) { s ->
+            val tools = s.objs("tools")
+            LazyColumn(contentPadding = PaddingValues(bottom = 40.dp)) {
+                item {
+                    Hint("Different from the desktop: no shell and no access to the whole file system. Messages, calls and events open the right app with the details filled in — you tap Send or Save there. Tools marked “asks first” wait for your OK.")
+                }
+                GROUP_LABELS.forEach { (group, title) ->
+                    val inGroup = tools.filter { it.s("group") == group }
+                    if (inGroup.isNotEmpty()) {
+                        item(key = "g-$group") { SectionLabel(title) }
+                        item(key = "r-$group") {
+                            RowGroup {
+                                inGroup.forEachIndexed { i, tool ->
+                                    ToggleRow(tool.s("name").replace('_', ' ').replaceFirstChar { it.uppercase() } + if (tool.b("destructive")) " · asks first" else "",
+                                        tool.b("enabled"), sub = tool.s("description")) { on ->
+                                        actions.run(after = { data.reload() }) { it.post("/api/device/settings", jsonOf("tool" to jsonOf("name" to tool.s("name"), "enabled" to on))) }
+                                    }
+                                    if (i < inGroup.lastIndex) HorizontalDivider(Modifier.padding(start = 16.dp), color = t.borderSoft)
+                                }
+                            }
+                        }
+                    }
+                }
+                item {
+                    Text("Workspace: ${s.s("workspace")}", style = MaterialTheme.typography.bodySmall, color = t.fgSubtle,
+                        modifier = Modifier.padding(20.dp))
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun DeviceBehaviorSettings(nav: Nav) {
+    val app = LocalApp.current
+    val actions = rememberActions()
+    val data = rememberLoaded { it.get("/api/device/settings") }
+    var renaming by remember { mutableStateOf(false) }
+    SubScreen("Behavior", nav, subtitle = "On this phone") {
+        Body(data) { s ->
+            LazyColumn(contentPadding = PaddingValues(bottom = 40.dp)) {
+                item { SectionLabel("Assistant") }
+                item {
+                    RowGroup {
+                        ListRow("Name", s.s("assistant_name"), T.UserCircle, onClick = { renaming = true }, trailing = { Icon(T.Pencil, "Rename") })
+                    }
+                }
+                item { SectionLabel("Conversation") }
+                item {
+                    RowGroup {
+                        ChoiceRow("Default mode", listOf("agent" to "Agent", "chat" to "Chat"), s.s("default_mode").ifBlank { "agent" },
+                            sub = "Agent uses the phone tools; Chat just talks.") { m ->
+                            actions.run(after = { data.reload(); app.refreshConfig() }) { it.post("/api/device/settings", jsonOf("default_mode" to m)) }
+                        }
+                        ToggleRow("Auto mode", s.b("auto_approve"), sub = "Run tools marked “asks first” (delete a file, read the clipboard, save to Downloads) without asking.") { on ->
+                            actions.run(after = { data.reload() }) { it.post("/api/device/settings", jsonOf("auto_approve" to on)) }
+                        }
+                        NumberRow("Tool step limit", s.i("step_limit").toDouble(),
+                            "Tool rounds per turn. 0 = default (${s.i("default_step_limit")}), up to 100.") { n ->
+                            actions.run(after = { data.reload() }) { it.post("/api/device/settings", jsonOf("step_limit" to n.toLong())) }
+                        }
+                        NumberRow("Sub-agent step limit", s.i("sub_step_limit").toDouble(),
+                            "Tool rounds per sub-agent. 0 = default (${s.i("default_sub_step_limit")}), up to 100.") { n ->
+                            actions.run(after = { data.reload() }) { it.post("/api/device/settings", jsonOf("sub_step_limit" to n.toLong())) }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if (renaming) TextInputDialog("Assistant name", "Name", data.value?.s("assistant_name").orEmpty(),
+        onConfirm = { n -> actions.run(after = { data.reload(); app.refreshConfig() }) { it.post("/api/device/settings", jsonOf("assistant_name" to n)) } },
+        onDismiss = { renaming = false })
+}
+
+/** Memory on this phone: the facts the agent keeps about you (remember / recall). */
+@Composable
+fun DeviceMemoryScreen(nav: Nav) {
+    val t = NammaTheme.tokens
+    val actions = rememberActions()
+    var query by rememberSaveable { mutableStateOf("") }
+    val data = rememberLoaded(query) { it.get("/api/memory/facts?q=" + Uri.encode(query)).objs("facts") }
+    var adding by remember { mutableStateOf(false) }
+    var deleting by remember { mutableStateOf<JsonObject?>(null) }
+    Column(Modifier.fillMaxSize().statusBarsPadding()) {
+        Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 12.dp, top = 16.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("Memory", style = MaterialTheme.typography.headlineMedium)
+                Text("What the agent on this phone remembers about you", style = MaterialTheme.typography.bodyMedium, color = t.fgMuted)
+            }
+            IconButton(onClick = { adding = true }) { Icon(T.Plus, "Remember something") }
+        }
+        OutlinedTextField(query, { query = it }, singleLine = true, placeholder = { Text("Search memory") }, leadingIcon = { Icon(T.Search, null) },
+            shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp))
+        Box(Modifier.weight(1f)) {
+            Body(data) { facts ->
+                if (facts.isEmpty()) EmptyState(T.Brain, if (query.isBlank()) "Nothing remembered yet" else "No match",
+                    "Tell the agent things like “remember I'm vegetarian”, or add a fact with +.")
+                else LazyColumn(contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 140.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(facts, key = { it.l("id") }) { f ->
+                        Surface(shape = RoundedCornerShape(12.dp), color = t.surface.copy(alpha = 0.92f), border = BorderStroke(1.dp, t.border)) {
+                            Row(Modifier.fillMaxWidth().padding(start = 14.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Text(f.s("content"), style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f).padding(vertical = 12.dp))
+                                IconButton(onClick = { deleting = f }) { Icon(T.Trash, "Forget this", tint = t.fgSubtle) }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if (adding) TextInputDialog("Remember", "A fact about you", "", onConfirm = { text ->
+        actions.run("Remembered", after = { data.reload() }) { it.post("/api/memory/facts", jsonOf("content" to text)) }
+    }, onDismiss = { adding = false })
+    deleting?.let { f ->
+        ConfirmDialog("Forget this?", f.s("content"), "Forget", destructive = true,
+            onConfirm = { actions.run(after = { data.reload() }) { it.delete("/api/memory/facts/${f.l("id")}") } }, onDismiss = { deleting = null })
+    }
+}
+

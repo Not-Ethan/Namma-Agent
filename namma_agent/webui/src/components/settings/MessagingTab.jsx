@@ -2,7 +2,8 @@
 
 import { Section, Field, Input, Select, Toggle, get } from "./shared.jsx";
 import { useEffect, useState } from "react";
-import { fetchCommsStatus, fetchWhatsappQR, relinkWhatsapp, setChannelTrust, startComms, stopComms } from "../../api.js";
+import { fetchCommsStatus, setChannelTrust, startComms, stopComms } from "../../api.js";
+import WhatsAppPanel from "./WhatsAppPanel.jsx";
 
 // The gateway control shown at the top of the Messaging tab: one standalone
 // inbound service that handles every configured channel. Start it to begin
@@ -131,91 +132,6 @@ export function TrustControl() {
   );
 }
 
-// WhatsApp has two backends: the official Cloud API (Meta app, template messages,
-// 24h window) or a QR-linked personal number via the WhatsApp Web protocol (link
-// your own account, full two-way, no restrictions — but unofficial / against ToS).
-export function WhatsAppSettings({ env, setEnv, commitEnv, data }) {
-  const [serverMode, setServerMode] = useState(null);
-  useEffect(() => { fetchWhatsappQR().then((r) => setServerMode(r?.mode || "cloud")); }, []);
-  const mode = env.NAMMA_WHATSAPP_MODE ?? serverMode ?? "cloud";
-  const setMode = (v) => { setEnv((e) => ({ ...e, NAMMA_WHATSAPP_MODE: v })); commitEnv?.("NAMMA_WHATSAPP_MODE", v); };
-  const hint = mode === "qr"
-    ? "Link your own number by scanning a QR (like WhatsApp Web). Full two-way, no templates — but it's an unofficial session and against WhatsApp's ToS, so use your own number at your own risk."
-    : "Outbound + replies via the WhatsApp Cloud API (Meta). Official, but free-form text only inside the 24-hour window.";
-  return (
-    <Section title="WhatsApp" hint={hint}>
-      <Field label="Backend">
-        <Select value={mode} onChange={setMode} options={["cloud", "qr"]} />
-      </Field>
-      {mode === "cloud" ? (
-        <>
-          <Field label="Access token"><Input type="password" placeholder={data.env_set?.NAMMA_WHATSAPP_TOKEN ? "•••••• (set)" : "not set"} value={env.NAMMA_WHATSAPP_TOKEN ?? ""} onChange={(v) => setEnv((e) => ({ ...e, NAMMA_WHATSAPP_TOKEN: v }))} onBlur={() => commitEnv("NAMMA_WHATSAPP_TOKEN")} /></Field>
-          <Field label="Phone number id"><Input placeholder={data.env_set?.NAMMA_WHATSAPP_PHONE_ID ? "(set)" : "not set"} value={env.NAMMA_WHATSAPP_PHONE_ID ?? ""} onChange={(v) => setEnv((e) => ({ ...e, NAMMA_WHATSAPP_PHONE_ID: v }))} onBlur={() => commitEnv("NAMMA_WHATSAPP_PHONE_ID")} /></Field>
-          <Field label="Recipient (E.164)"><Input placeholder={data.env_set?.NAMMA_WHATSAPP_TO ? "(set)" : "e.g. 919876543210"} value={env.NAMMA_WHATSAPP_TO ?? ""} onChange={(v) => setEnv((e) => ({ ...e, NAMMA_WHATSAPP_TO: v }))} onBlur={() => commitEnv("NAMMA_WHATSAPP_TO")} /></Field>
-        </>
-      ) : (
-        <>
-          <Field label="Your number (E.164)"><Input placeholder={data.env_set?.NAMMA_WHATSAPP_TO ? "(set)" : "e.g. 919876543210"} value={env.NAMMA_WHATSAPP_TO ?? ""} onChange={(v) => setEnv((e) => ({ ...e, NAMMA_WHATSAPP_TO: v }))} onBlur={() => commitEnv("NAMMA_WHATSAPP_TO")} /></Field>
-          <WhatsAppLink />
-        </>
-      )}
-    </Section>
-  );
-}
-
-// Polls /api/whatsapp/qr and renders the current link state: a QR to scan while
-// unlinked, or a linked confirmation once the phone pairs the session. The QR only
-// appears after the gateway is started (that's what opens the WhatsApp session).
-export function WhatsAppLink() {
-  const [st, setSt] = useState(null);
-  const [busy, setBusy] = useState(false);
-  useEffect(() => {
-    let alive = true;
-    const tick = () => fetchWhatsappQR().then((r) => { if (alive) setSt(r); });
-    tick();
-    const id = setInterval(tick, 2500);
-    return () => { alive = false; clearInterval(id); };
-  }, []);
-  const reconnect = async () => {
-    setBusy(true);
-    await relinkWhatsapp();
-    // Optimistically drop the linked state so the QR panel shows as soon as the
-    // fresh QR is emitted; polling then reflects the real state.
-    setSt((s) => (s ? { ...s, linked: false, qr: null } : s));
-    setBusy(false);
-  };
-  const box = "rounded-lg border border-border p-3 text-sm";
-  const btn = "px-3 py-1.5 rounded-lg border border-border hover:bg-accent-wash disabled:opacity-50";
-  if (!st) return <div className={box}>Checking link status…</div>;
-  if (!st.available) {
-    if (!st.neonize)
-      return <div className={box}>QR backend needs the <code>neonize</code> package (<code>pip install neonize</code>). If you just installed it, restart the app.</div>;
-    // neonize is present but the qr backend isn't active on the server yet — it
-    // was selected here but not applied.
-    return <div className={box}>The QR backend is saved. <b>Start</b> the messaging gateway (top of this tab) to generate a QR to scan.</div>;
-  }
-  if (st.linked)
-    return (
-      <div className={box}>
-        <div className="text-brand-deep mb-2">✅ WhatsApp is connected — the assistant can send and receive on your number.</div>
-        <button onClick={reconnect} disabled={busy} className={btn}>{busy ? "Reconnecting…" : "Reconnect"}</button>
-        <div className="text-xs text-fg-subtle mt-1.5">Reconnect unlinks this session and shows a new QR — use it to link a different phone.</div>
-      </div>
-    );
-  if (st.qr)
-    return (
-      <div className={box}>
-        <div className="mb-2">On your phone: <b>WhatsApp → Settings → Linked Devices → Link a device</b>, then scan:</div>
-        <img src={st.qr} alt="WhatsApp linking QR code" className="w-44 h-44 bg-white rounded-md p-2" />
-      </div>
-    );
-  return (
-    <div className={box}>
-      {busy ? "Generating a new QR…" : "Start the messaging gateway (top of this tab) to open the WhatsApp session and generate a QR to scan."}
-    </div>
-  );
-}
-
 // Settings → Messaging: the gateway, trust, and every channel's keys.
 export function MessagingTab({ form }) {
   const { data, cur, setC, env, setEnv, commitEnv } = form;
@@ -238,7 +154,8 @@ export function MessagingTab({ form }) {
         <Field label="App token (xapp-, Socket Mode)"><Input type="password" placeholder={data.env_set?.NAMMA_SLACK_APP_TOKEN ? "•••••• (set)" : "not set"} value={env.NAMMA_SLACK_APP_TOKEN ?? ""} onChange={(v) => setEnv((e) => ({ ...e, NAMMA_SLACK_APP_TOKEN: v }))} onBlur={() => commitEnv("NAMMA_SLACK_APP_TOKEN")} /></Field>
         <Field label="Bot token (xoxb-, replies)"><Input type="password" placeholder={data.env_set?.NAMMA_SLACK_BOT_TOKEN ? "•••••• (set)" : "not set"} value={env.NAMMA_SLACK_BOT_TOKEN ?? ""} onChange={(v) => setEnv((e) => ({ ...e, NAMMA_SLACK_BOT_TOKEN: v }))} onBlur={() => commitEnv("NAMMA_SLACK_BOT_TOKEN")} /></Field>
       </Section>
-      <WhatsAppSettings env={env} setEnv={setEnv} commitEnv={commitEnv} data={data} />
+      <WhatsAppPanel env={env} setEnv={setEnv} commitEnv={commitEnv} data={data}
+                     assistantName={get(data, "config.assistant.name", "the assistant")} />
       <Section title="Signal" hint="Outbound via a signal-cli REST API service.">
         <Field label="API URL"><Input placeholder={data.env_set?.NAMMA_SIGNAL_API_URL ? "(set)" : "http://localhost:8080"} value={env.NAMMA_SIGNAL_API_URL ?? ""} onChange={(v) => setEnv((e) => ({ ...e, NAMMA_SIGNAL_API_URL: v }))} onBlur={() => commitEnv("NAMMA_SIGNAL_API_URL")} /></Field>
         <Field label="Sender number (E.164)"><Input placeholder={data.env_set?.NAMMA_SIGNAL_NUMBER ? "(set)" : "+919876543210"} value={env.NAMMA_SIGNAL_NUMBER ?? ""} onChange={(v) => setEnv((e) => ({ ...e, NAMMA_SIGNAL_NUMBER: v }))} onBlur={() => commitEnv("NAMMA_SIGNAL_NUMBER")} /></Field>

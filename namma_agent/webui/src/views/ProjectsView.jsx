@@ -1,19 +1,26 @@
-import { useState } from "react";
-import { useNavigate, useOutletContext } from "react-router-dom";
-import { createProject, deleteProject } from "../api.js";
+import { useEffect, useState } from "react";
+import { useNavigate, useOutletContext, useSearchParams } from "react-router-dom";
+import { createProject, deleteProject, setProjectAgent } from "../api.js";
 import Dialog from "../components/ui/Dialog.jsx";
 import { IconArrowRight, IconFolder, IconFolders, IconMessages, IconPlus, IconSearch, IconTrash } from "@tabler/icons-react";
 import PageShell, { PageAction, cardClass, timeAgo, toneFor } from "../components/shell/PageShell.jsx";
 
 // Projects (Phase 9 redesign): a gallery of projects, each with its own
 // dedicated, layered memory. Opening one shows its chats and memory panel.
-const IDEAS = ["Rooftop garden", "Thesis research", "Job hunt", "Home renovation"];
+const IDEAS = ["Todo app", "Portfolio site", "CLI tool", "Thesis research"];
 
 export default function ProjectsView() {
   const { projects, refreshProjects, confirmAction } = useOutletContext();
   const [creating, setCreating] = useState(null);       // null | seed name
   const [query, setQuery] = useState("");
   const navigate = useNavigate();
+  // "Open Projects" from a chat banner (Phase 13) arrives as ?new=<name>.
+  const [params, setParams] = useSearchParams();
+  useEffect(() => {
+    const seed = params.get("new");
+    if (seed !== null) { setCreating(seed); setParams({}, { replace: true }); }
+    /* eslint-disable-next-line */
+  }, []);
   const q = query.trim().toLowerCase();
   const shown = projects.filter((p) => `${p.name} ${p.description || ""}`.toLowerCase().includes(q));
   const chats = projects.reduce((n, p) => n + (p.chat_count || 0), 0);
@@ -121,12 +128,18 @@ function EmptyState({ onCreate }) {
 function NewProjectModal({ seed = "", onClose, onCreated }) {
   const [name, setName] = useState(seed);
   const [description, setDescription] = useState("");
+  const [workspace, setWorkspace] = useState("");
   const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState("");
 
   async function submit() {
     if (!name.trim() || busy) return;
-    setBusy(true);
+    setBusy(true); setErr("");
     const r = await createProject(name.trim(), description.trim());
+    if (r?.project && workspace.trim()) {
+      const a = await setProjectAgent(r.project.id, { workspace: workspace.trim() });
+      if (!a || a.detail) setErr(a?.detail || "Couldn't use that folder — set it later on the project page.");
+    }
     onCreated(r?.project);
   }
 
@@ -144,6 +157,13 @@ function NewProjectModal({ seed = "", onClose, onCreated }) {
         <textarea value={description} onChange={(e) => setDescription(e.target.value)} rows={3}
                placeholder="A short brief so I always keep the right context."
                className="w-full rounded-lg px-3 py-2 bg-surface-sunken border border-border outline-none focus:border-accent resize-none" />
+        <label className="block text-sm text-fg-muted mt-3 mb-1">
+          Code folder <span className="text-fg-subtle">(optional — lets Faber, the coding agent, work in it)</span>
+        </label>
+        <input value={workspace} onChange={(e) => setWorkspace(e.target.value)}
+               placeholder="e.g. D:\code\my-app" aria-label="Code folder"
+               className="w-full rounded-lg px-3 py-2 bg-surface-sunken border border-border outline-none focus:border-accent font-mono text-sm" />
+        {err && <div className="text-sm text-danger mt-2">{err}</div>}
         <div className="flex justify-end gap-2 mt-4">
           <button onClick={onClose} className="px-4 py-2 rounded-lg text-fg-soft hover:bg-surface-hover">Cancel</button>
           <button onClick={submit} disabled={!name.trim() || busy}

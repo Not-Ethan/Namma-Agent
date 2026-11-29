@@ -189,8 +189,12 @@ Be concise and helpful; this is a planning desk, not a lecture hall.
 """
 
 
-def learning_block(db, topic: dict, session_id: str) -> str:
-    """Assemble the LEARNING ROOM system-prompt block for the active session."""
+def learning_block(db, topic: dict, session_id: str, contract: bool = True) -> str:
+    """Assemble the LEARNING ROOM system-prompt block for the active session.
+
+    ``contract=False`` (the locked room agents, Phase 12) leaves out the old
+    teaching contract: Magister / Paedagogus bring their own preamble and the
+    lesson behaviour tree; only the topic facts below are added."""
     if not topic:
         return ""
     is_path_chat = topic.get("session_id") == session_id
@@ -220,6 +224,14 @@ def learning_block(db, topic: dict, session_id: str) -> str:
     here = _module_label(plan, session_id)
     if here:
         lines.extend(_module_scope_lines(plan, here))
+        try:
+            doubts = db.module_doubts(topic["id"], here["id"])
+        except Exception:  # noqa: BLE001
+            doubts = []
+        if doubts:
+            lines.append("Doubts the learner asked at the side doubt desk (answered there by "
+                         "Interpres) — if one shows a gap in what you're teaching, address it:")
+            lines.extend(f"- {d['text']}" for d in doubts[-5:])
     elif plan and not is_path_chat:
         cur = topic.get("progress", {}).get("current_module")
         cur_m = next((m for m in plan if m["id"] == cur), None)
@@ -256,8 +268,10 @@ def learning_block(db, topic: dict, session_id: str) -> str:
                      "running example, the learner's goals (never forget; build on it):")
         lines.extend(f"- {m['content']}" for m in mem)
 
-    contract = _PATH_CHAT if is_path_chat else _PEDAGOGY
-    return contract + "\n\n" + "\n".join(lines)
+    if not contract:
+        return "\n".join(lines)
+    text = _PATH_CHAT if is_path_chat else _PEDAGOGY
+    return text + "\n\n" + "\n".join(lines)
 
 
 def _module_scope_lines(plan: list[dict], here: dict) -> list[str]:

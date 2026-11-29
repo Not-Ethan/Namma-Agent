@@ -1,7 +1,7 @@
 // Settings → SecurityTab (split out of Settings.jsx, Phase 9 W1).
 
 import { useEffect, useState } from "react";
-import { fetchSecurityOverview, migrateSecrets } from "../../api.js";
+import { deleteVaultSecret, fetchSecurityOverview, migrateSecrets, setVaultSecret } from "../../api.js";
 import { CollapsibleSection, Section } from "./shared.jsx";
 
 // ── Security tab (Phase 1e) — the whole trust model on one screen ──
@@ -170,10 +170,11 @@ export function SecurityTab() {
             <span className="ml-auto"><SecChip tone="green">{data.secrets?.backend}</SecChip></span>
           </div>
           {(data.secrets?.names || []).map((n) => (
-            <div key={n} className="px-3.5 py-2 text-sm font-mono text-fg-soft">{n}</div>
+            <SecretRow key={n} name={n} onChanged={refresh} />
           ))}
           {!(data.secrets?.names || []).length && <SecEmpty>The vault is empty.</SecEmpty>}
         </SecCard>
+        <AddSecret onSaved={refresh} />
         <div className="flex items-center gap-3">
           <button onClick={migrate} disabled={migrating}
                   className="px-3 py-1.5 rounded-lg border border-border hover:bg-surface-hover disabled:opacity-40 text-sm">
@@ -239,5 +240,92 @@ export function SecurityTab() {
         </SecCard>
       </CollapsibleSection>
     </>
+  );
+}
+
+// Add any secret by name (owner request 2026-11-27): an MCP server's token, an
+// API key the setup flow doesn't know yet. The value goes straight to the
+// vault and the live environment; it's never shown again.
+export function AddSecret({ onSaved }) {
+  const [name, setName] = useState("");
+  const [value, setValue] = useState("");
+  const [show, setShow] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [note, setNote] = useState(null);
+  const clean = name.trim().toUpperCase().replace(/[\s-]+/g, "_");
+  async function save(e) {
+    e.preventDefault();
+    setBusy(true); setNote(null);
+    const r = await setVaultSecret(clean, value);
+    setBusy(false);
+    if (r?.ok) { setNote({ ok: true, text: `Saved ${r.saved} to the vault.` }); setName(""); setValue(""); onSaved?.(); }
+    else setNote({ ok: false, text: r?.error || "Couldn't save the secret." });
+  }
+  return (
+    <form onSubmit={save} className="rounded-xl border border-border p-3 space-y-2" aria-label="Add a secret">
+      <div className="text-sm font-medium text-fg">Add a secret</div>
+      <div className="flex flex-wrap gap-2">
+        <input aria-label="Secret name" value={name} onChange={(e) => setName(e.target.value)} placeholder="NAME, e.g. CONTEXT7_API_KEY"
+               autoComplete="off" spellCheck={false}
+               className="flex-1 min-w-[12rem] rounded-lg border border-border bg-bg px-3 py-1.5 text-sm font-mono outline-none focus:border-brand" />
+        <input aria-label="Secret value" type={show ? "text" : "password"} value={value} onChange={(e) => setValue(e.target.value)}
+               placeholder="value (never shown again)" autoComplete="new-password" spellCheck={false}
+               className="flex-[2] min-w-[14rem] rounded-lg border border-border bg-bg px-3 py-1.5 text-sm font-mono outline-none focus:border-brand" />
+        <button type="button" onClick={() => setShow((v) => !v)} className="px-3 py-1.5 rounded-lg border border-border text-sm hover:bg-surface-hover">{show ? "Hide" : "Show"}</button>
+        <button type="submit" disabled={busy || !clean || !value.trim()}
+                className="px-3 py-1.5 rounded-lg bg-brand text-white text-sm hover:bg-brand-deep disabled:opacity-40">{busy ? "Saving…" : "Save"}</button>
+      </div>
+      {clean && clean !== name.trim() && <div className="text-xs text-fg-subtle">Saved as <code>{clean}</code></div>}
+      <div className="text-xs text-fg-subtle">Use the variable name the integration expects. An MCP server can then refer to it as <code>{"${NAME}"}</code>.</div>
+      {note && <div role="status" className={`text-xs ${note.ok ? "text-success" : "text-danger"}`}>{note.text}</div>}
+    </form>
+  );
+}
+
+// One vault entry: replace its value, or delete it (asks first).
+export function SecretRow({ name, onChanged }) {
+  const [mode, setMode] = useState("idle");      // idle | replace | confirm
+  const [value, setValue] = useState("");
+  const [busy, setBusy] = useState(false);
+  async function replace(e) {
+    e.preventDefault();
+    setBusy(true);
+    const r = await setVaultSecret(name, value);
+    setBusy(false);
+    if (r?.ok) { setMode("idle"); setValue(""); onChanged?.(); }
+  }
+  async function remove() {
+    setBusy(true);
+    await deleteVaultSecret(name);
+    setBusy(false); setMode("idle"); onChanged?.();
+  }
+  return (
+    <div className="px-3.5 py-2 text-sm" data-secret={name}>
+      <div className="flex items-center gap-2">
+        <span className="font-mono text-fg-soft truncate flex-1">{name}</span>
+        {mode === "idle" && (
+          <>
+            <button type="button" onClick={() => setMode("replace")} className="text-xs text-fg-subtle hover:text-fg underline">Replace</button>
+            <button type="button" onClick={() => setMode("confirm")} className="text-xs text-fg-subtle hover:text-danger underline">Delete</button>
+          </>
+        )}
+        {mode === "confirm" && (
+          <>
+            <span className="text-xs text-danger">Delete {name}? This can't be undone.</span>
+            <button type="button" onClick={() => setMode("idle")} className="text-xs px-2 py-0.5 rounded border border-border">Cancel</button>
+            <button type="button" onClick={remove} disabled={busy} className="text-xs px-2 py-0.5 rounded bg-danger text-white disabled:opacity-50">Delete</button>
+          </>
+        )}
+      </div>
+      {mode === "replace" && (
+        <form onSubmit={replace} className="mt-1.5 flex gap-2">
+          <input aria-label={`New value for ${name}`} type="password" value={value} onChange={(e) => setValue(e.target.value)}
+                 autoFocus autoComplete="new-password" placeholder="new value"
+                 className="flex-1 rounded-lg border border-border bg-bg px-3 py-1 text-sm font-mono outline-none focus:border-brand" />
+          <button type="button" onClick={() => { setMode("idle"); setValue(""); }} className="px-2.5 py-1 rounded-lg border border-border text-xs">Cancel</button>
+          <button type="submit" disabled={busy || !value.trim()} className="px-2.5 py-1 rounded-lg bg-brand text-white text-xs disabled:opacity-40">Save</button>
+        </form>
+      )}
+    </div>
   );
 }

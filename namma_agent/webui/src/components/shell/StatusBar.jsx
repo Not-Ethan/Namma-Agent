@@ -4,8 +4,11 @@ import RoleEmblem from "../RoleEmblem.jsx";
 // Phase 9 (Hermes layout): a thin status bar along the bottom — connection,
 // the active role/mode, the current model (click to switch), and the running
 // turn. Everything here is a shortcut to something that also lives elsewhere.
-export default function StatusBar({ connected, mode, modelLabel, busy, onOpenModelPicker, onOpenPalette }) {
-  const role = modeById(mode);
+export default function StatusBar({ connected, mode, room = null, modelLabel, busy, onOpenModelPicker, onOpenPalette }) {
+  // A locked room chat (Phase 12–13) shows its own agent, not the mode list's.
+  const role = room
+    ? { role: room.role, label: room.title, emblem: room.emblem, description: `${room.description || ""} (locked)` }
+    : modeById(mode);
   return (
     <div data-chrome role="contentinfo"
          className="flex items-center gap-3 h-7 shrink-0 px-3 border-t border-border bg-surface-sunken text-xs text-fg-muted">

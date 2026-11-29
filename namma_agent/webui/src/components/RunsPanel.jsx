@@ -1,13 +1,18 @@
 import { useEffect, useState } from "react";
-import { IconChevronDown, IconCircleCheck, IconCircleX, IconLoader2, IconMessages, IconPlayerStop, IconSitemap } from "@tabler/icons-react";
+import { IconCheck, IconCopy, IconChevronDown, IconCircleCheck, IconCircleX, IconLoader2, IconMessages, IconPlayerStop, IconSitemap } from "@tabler/icons-react";
 import { cancelRun } from "../api.js";
 import { LEGATUS } from "../roles.js";
 import RoleEmblem from "./RoleEmblem.jsx";
+import PersonaPortrait from "./PersonaPortrait.jsx";
+import Markdown from "./Markdown.jsx";
 
 // Sub-agent runs for the current chat (delegate_task children, nested
 // orchestrator children, background tasks). Fed live by `subagent` events.
 // Each run opens to show what it was asked and what it is doing (Phase 9):
+//   - Persona: the persona the main agent gave it, if any (portrait + name);
 //   - Brief: the exact message the sub-agent received (goal + context);
+//   - System prompt: everything else it ran under (role, tools, persona
+//     manner, skills), so nothing the main agent gave it is hidden;
 //   - role, step budget, toolsets and skills;
 //   - Steps: a live trail of its tool calls (argument preview + outcome);
 //   - Result: its summary, or the error;
@@ -48,7 +53,7 @@ export function runBrief(r) {
   return `GOAL: ${r.goal || ""}${m.context ? `\n\nCONTEXT FROM THE MAIN AGENT:\n${m.context}` : ""}`;
 }
 
-export default function RunsPanel({ runs = [], docked = true }) {
+export default function RunsPanel({ runs = [], docked = true, showHeader = true }) {
   const [showAll, setShowAll] = useState(false);
   const [openId, setOpenId] = useState(null);
   if (!runs.length) return null;
@@ -59,7 +64,7 @@ export default function RunsPanel({ runs = [], docked = true }) {
 
   return (
     <div className={docked ? "mb-2 rounded-2xl border border-border bg-surface-raised/85 backdrop-blur-md shadow-soft overflow-hidden" : ""}>
-      <div className={`flex items-center justify-between gap-2 ${docked ? "px-3.5 py-2" : "pb-2"}`}>
+      {(docked || showHeader) && <div className={`flex items-center justify-between gap-2 ${docked ? "px-3.5 py-2" : "pb-2"}`}>
         <span className="inline-flex items-center gap-1.5 text-sm font-medium text-fg-soft">
           <IconSitemap size={15} stroke={1.8} aria-hidden="true" />
           Sub-agents <span className="text-fg-subtle font-normal">· {active.length} active · {done} finished</span>
@@ -69,7 +74,7 @@ export default function RunsPanel({ runs = [], docked = true }) {
             {showAll ? "Hide finished" : "Show all"}
           </button>
         )}
-      </div>
+      </div>}
       {shown.length > 0 && (
         <ul className={`${docked ? "max-h-[46vh] px-2 pb-2" : ""} overflow-y-auto space-y-1.5`}>
           {shown.map((r) => (
@@ -97,7 +102,12 @@ function RunCard({ run: r, open, onToggle }) {
       <div className="flex items-start gap-2 px-3 py-2">
         <button type="button" onClick={onToggle} aria-expanded={open} aria-label={`${open ? "Hide" : "Show"} details for ${r.name || r.goal}`}
                 className="min-w-0 flex-1 flex items-start gap-2 text-left">
-          <span className={`mt-[7px] h-2 w-2 rounded-full shrink-0 ${STATUS_TONE[r.status] || "bg-border"}`} aria-hidden="true" />
+          {meta.persona
+            ? <span className="relative shrink-0 mt-0.5" data-run-persona={meta.persona.id}>
+                <PersonaPortrait persona={meta.persona} size={22} title={`Persona: ${meta.persona.name}${meta.persona.title ? `, ${meta.persona.title}` : ""}`} />
+                <span className={`absolute -right-0.5 -bottom-0.5 h-2 w-2 rounded-full ring-2 ring-surface ${STATUS_TONE[r.status] || "bg-border"}`} aria-hidden="true" />
+              </span>
+            : <span className={`mt-[7px] h-2 w-2 rounded-full shrink-0 ${STATUS_TONE[r.status] || "bg-border"}`} aria-hidden="true" />}
           <span className="min-w-0 flex-1">
             <span className="flex items-center gap-1.5 text-sm font-medium text-fg min-w-0" title={r.goal}>
               {r.kind !== "background" && (
@@ -109,9 +119,13 @@ function RunCard({ run: r, open, onToggle }) {
               <span className="truncate">{r.kind === "background" ? "Background: " : ""}{r.name || r.goal}</span>
             </span>
             <span className="block text-xs text-fg-subtle truncate">
-              {r.status}
+              {meta.persona ? `${meta.persona.name} · ` : ""}{r.status}
               {r.role === "orchestrator" ? " · orchestrator" : ""}
-              {r.steps ? ` · ${r.steps}${meta.step_limit ? `/${meta.step_limit}` : ""} step${r.steps === 1 ? "" : "s"}` : ""}
+              {/* steps = tool calls; the limit counts model rounds (several calls each) */}
+              {r.steps ? ` · ${r.steps} tool call${r.steps === 1 ? "" : "s"}` : ""}
+              {meta.step_limit ? ` · up to ${meta.step_limit} rounds` : ""}
+              {meta.stats?.tokens ? ` · ${fmtTok(meta.stats.tokens)} tokens` : ""}
+              {meta.stats?.seconds != null && !live ? ` · ${fmtSecs(meta.stats.seconds)}` : ""}
               {r.current_tool ? ` · running ${r.current_tool}` : ""}
               {r.exit_reason && r.exit_reason !== "completed" && !live ? ` · ${r.exit_reason}` : ""}
             </span>
@@ -127,9 +141,18 @@ function RunCard({ run: r, open, onToggle }) {
       </div>
       {open && (
         <div className="border-t border-border px-3 py-2.5 space-y-3 text-sm">
+          {meta.persona && (
+            <Section label="Persona">
+              <p className="text-xs text-fg-soft">
+                Imperator gave this sub-agent the persona <b>{meta.persona.name}</b>
+                {meta.persona.title ? ` (${meta.persona.title})` : ""}: it worked and reported in that manner.
+              </p>
+            </Section>
+          )}
           <Section label="Brief">
             <pre className="whitespace-pre-wrap break-words font-mono text-xs text-fg-soft bg-bg/60 rounded-md p-2 max-h-48 overflow-y-auto">{runBrief(r)}</pre>
           </Section>
+          {meta.system_prompt && <SystemPrompt text={meta.system_prompt} />}
           {((meta.toolsets || []).length > 0 || (meta.skills || []).length > 0) && (
             <div className="flex flex-wrap gap-1">
               {(meta.toolsets || []).map((t) => <Chip key={`t-${t}`}>{t}</Chip>)}
@@ -156,15 +179,42 @@ function RunCard({ run: r, open, onToggle }) {
               <p className="text-xs text-fg-muted">Used: {(r.tools_used || []).join(", ")}</p>
             ) : <p className="text-xs text-fg-subtle">{live ? "Thinking…" : "No tool calls."}</p>}
           </Section>
-          {(r.summary || r.error) && (
-            <Section label={r.error ? "Error" : "Result"}>
-              <p className={`whitespace-pre-wrap break-words text-xs ${r.error ? "text-danger" : "text-fg-soft"} max-h-48 overflow-y-auto`}>{r.error || r.summary}</p>
+          {r.error && (
+            <Section label="Error">
+              <p className="whitespace-pre-wrap break-words text-xs text-danger max-h-48 overflow-y-auto">{r.error}</p>
+            </Section>
+          )}
+          {r.summary && !r.error && (
+            <Section label="Result">
+              {/* Rendered like a chat reply: headings, tables, links, code. */}
+              <div className="run-result text-sm max-h-[60vh] overflow-y-auto rounded-md bg-bg/40 px-2.5 py-2" data-testid="run-result">
+                <Markdown>{r.summary}</Markdown>
+              </div>
+              <RunFooter run={r} />
             </Section>
           )}
           {r.child_session_id && <Transcript sessionId={r.child_session_id} live={live} />}
         </div>
       )}
     </li>
+  );
+}
+
+// The complete system prompt the sub-agent ran under, folded by default.
+function SystemPrompt({ text }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <div>
+      <button type="button" onClick={() => setOpen((o) => !o)} aria-expanded={open}
+              className="text-2xs font-semibold uppercase tracking-wider text-fg-subtle hover:text-fg inline-flex items-center gap-1">
+        <IconChevronDown size={12} className={`transition-transform ${open ? "rotate-180" : ""}`} aria-hidden="true" />
+        System prompt
+      </button>
+      {open && (
+        <pre data-testid="run-system-prompt"
+             className="mt-1 whitespace-pre-wrap break-words font-mono text-xs text-fg-soft bg-bg/60 rounded-md p-2 max-h-64 overflow-y-auto">{text}</pre>
+      )}
+    </div>
   );
 }
 
@@ -193,11 +243,43 @@ function Transcript({ sessionId, live }) {
             : turns.map((t, i) => (
               <div key={i} className="text-xs">
                 <span className="font-semibold text-fg-muted uppercase tracking-wide text-2xs">{t.role}</span>
-                <p className="whitespace-pre-wrap break-words text-fg-soft">{String(t.content || "").slice(0, 4000)}</p>
+                {t.role === "assistant"
+                  ? <div className="text-sm"><Markdown>{String(t.content || "")}</Markdown></div>
+                  : <p className="whitespace-pre-wrap break-words text-fg-soft">{String(t.content || "").slice(0, 4000)}</p>}
               </div>
             ))}
         </div>
       )}
+    </div>
+  );
+}
+
+export const fmtTok = (n) => (n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : n >= 1e3 ? `${(n / 1e3).toFixed(1)}K` : String(n || 0));
+export const fmtSecs = (s) => (s >= 60 ? `${Math.floor(s / 60)}m ${Math.round(s % 60)}s` : `${Number(s).toFixed(s < 10 ? 1 : 0)}s`);
+
+// The run's footer, like a chat reply's: copy the report, time to first
+// token, tokens (with cache reads), wall time, and the budget it ran under.
+export function RunFooter({ run: r }) {
+  const [copied, setCopied] = useState(false);
+  const st = (r.meta || {}).stats || {};
+  const limit = (r.meta || {}).step_limit;
+  async function copy() {
+    try { await navigator.clipboard.writeText(r.summary || ""); setCopied(true); setTimeout(() => setCopied(false), 1500); }
+    catch { /* clipboard blocked */ }
+  }
+  const bits = [];
+  if (st.ttft != null) bits.push(`${Number(st.ttft).toFixed(1)}s to first token`);
+  if (st.tokens) bits.push(`${fmtTok(st.tokens)} tokens${st.cached ? ` (${fmtTok(st.cached)} cached)` : ""}`);
+  if (st.seconds != null) bits.push(fmtSecs(st.seconds));
+  const budget = [st.max_tokens ? `${fmtTok(st.max_tokens)} tokens` : "", limit ? `${limit} rounds` : ""].filter(Boolean).join(" · ");
+  return (
+    <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-2xs text-fg-subtle" data-testid="run-footer">
+      <button type="button" onClick={copy} aria-label="Copy the sub-agent's report"
+              className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 hover:text-fg hover:bg-surface-hover">
+        {copied ? <IconCheck size={12} aria-hidden="true" /> : <IconCopy size={12} aria-hidden="true" />}{copied ? "Copied" : "Copy"}
+      </button>
+      {bits.length > 0 && <span>{bits.join(" · ")}</span>}
+      {budget && <span>· budget {budget}</span>}
     </div>
   );
 }

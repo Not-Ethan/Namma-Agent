@@ -9,9 +9,12 @@ import Timeline from "../components/Timeline.jsx";
 import Composer from "../components/Composer.jsx";
 import TodoPanel from "../components/TodoPanel.jsx";
 import RunsPanel from "../components/RunsPanel.jsx";
+import { currentPromptRuns, currentPromptTodos } from "../promptGroups.js";
+import { draftKeyFor } from "../drafts.js";
 import { RenderSessionContext } from "../components/Visuals.jsx";
 import { UiActionContext } from "../components/A2uiBlock.jsx";
-import { ChatSendContext } from "../chatContexts.js";
+import { ChatSendContext, QuestionStateContext } from "../chatContexts.js";
+import { ChangesPanel, LessonStrip, RouteBanner } from "../components/rooms/RoomPanels.jsx";
 import { IconArrowRight, IconChevronLeft, IconCircleCheck, IconDownload, IconSchool } from "@tabler/icons-react";
 
 // Quiz cards appear only in Learning Room lessons — loaded on demand (Phase 6).
@@ -30,14 +33,29 @@ const HELP_TEXT = `Commands you can type:
 // comes from the shared app context via the router Outlet.
 export default function ChatView() {
   const {
-    connected, messages, timeline, status, todos, runs, mode, setMode, config, assistantName,
+    connected, messages, timeline, status, todos, todosFor, runs, mode, setMode, config, assistantName,
     handsfree, setHandsfree, handsfreeStatus,
     send, stop, newChat, refreshSessions, showLocal,
     chatContext, suggestion, sendToSession, openChat,
     configuredModels, currentModel, selectModel, chatHasTurns, confirmAction,
     currentSessionId, setActiveModel, respondApproval,
     regenerate, editResend, branch, removeMessage, showDivider, sessions, openSettings, rightPane, titleSlot,
+    routeHint, dismissRouteHint, questions, graded, lesson, learnSuggestions, codeSignal, lastCheck,
+    projectMode, setProjectMode,
   } = useOutletContext();
+  // Phase 12–13: the locked room agent that owns this chat (Magister,
+  // Paedagogus, Faber / Mensor) — resolved server-side from the session.
+  const room = chatContext?.room || null;
+  const questionState = useMemo(() => ({ questions: questions || {}, graded: graded || {} }), [questions, graded]);
+  function followRoute() {
+    if (!routeHint) return;
+    dismissRouteHint?.();
+    if (routeHint.target === "learning") {
+      navigate(`/learning${routeHint.label ? `?suggest=${encodeURIComponent(routeHint.label)}` : ""}`);
+    } else {
+      navigate(`/projects${routeHint.label ? `?new=${encodeURIComponent(routeHint.label)}` : ""}`);
+    }
+  }
   const navigate = useNavigate();
   // Enabled skills for the composer's "/" menu.
   const [skills, setSkills] = useState([]);
@@ -56,6 +74,16 @@ export default function ChatView() {
     selectModel(modelId);
     if (chatHasTurns) showDivider(`Switched to ${label} · continues this chat`);
   }
+
+  // Switching persona mid-chat: the next reply comes from the new persona (the
+  // system prompt changes; history, memory, tools and model don't), so mark it.
+  useEffect(() => {
+    const onSwitch = (e) => {
+      if (e.detail?.switched && chatHasTurns) showDivider(`Persona: ${e.detail.name} from your next message`);
+    };
+    window.addEventListener("namma-personas-changed", onSwitch);
+    return () => window.removeEventListener("namma-personas-changed", onSwitch);
+  }, [chatHasTurns, showDivider]);
 
   // Switching the model inside a Learning-Room thread does NOT cold-start: the
   // server recaps the current session and seeds the recap into a fresh session on
@@ -186,7 +214,7 @@ export default function ChatView() {
                 { label: chatContext.topic.title, to: `/learning/${chatContext.topic.id}` },
                 // Leaf: the module thread, or "Path chat" for the overview thread —
                 // either way the back arrow lands on the topic dashboard.
-                { label: chatContext.topic.module || "Path chat" },
+                { label: chatContext.topic.module || "Path guide · Paedagogus" },
               ]} />
             </>
           ) : (
@@ -218,9 +246,10 @@ export default function ChatView() {
                   {mode === "chat" ? "Let's talk." : "Ask me to do something — I'll show my work."}
                 </p>
               </div>
-              <Composer skills={skills} onSend={handleSend} onStop={stop} busy={busy} mode={mode} setMode={setMode} autoFocus name={assistantName}
+              <Composer draftKey={draftKeyFor(currentSessionId?.())} skills={skills} onSend={handleSend} onStop={stop} busy={busy} mode={mode} setMode={setMode} autoFocus name={assistantName}
                         handsfree={handsfree} setHandsfree={setHandsfree} handsfreeStatus={handsfreeStatus}
-                        modelLabel={modelLabel} onOpenModelPicker={() => setPickerOpen(true)} />
+                        modelLabel={modelLabel} onOpenModelPicker={() => setPickerOpen(true)}
+                        room={room} projectMode={projectMode} setProjectMode={setProjectMode} />
             </div>
           </div>
         ) : (
@@ -230,6 +259,7 @@ export default function ChatView() {
               <UiActionContext.Provider value={onUiAction}>
               <MessageActionsContext.Provider value={messageActions}>
               <ChatSendContext.Provider value={send}>
+              <QuestionStateContext.Provider value={questionState}>
               <div className="max-w-3xl mx-auto py-6 space-y-5">
                 {messages.map((m) => {
                   if (m.role === "quiz") {
@@ -272,6 +302,7 @@ export default function ChatView() {
                   </div>
                 )}
               </div>
+              </QuestionStateContext.Provider>
               </ChatSendContext.Provider>
               </MessageActionsContext.Provider>
               </UiActionContext.Provider>
@@ -288,11 +319,23 @@ export default function ChatView() {
                       : "Queued — your message runs as soon as the previous turn ends."}
                   </div>
                 )}
-                {!rightPane && <RunsPanel runs={runs} />}
-                {!rightPane && <TodoPanel todos={todos} />}
-                <Composer skills={skills} onSend={handleSend} onStop={stop} busy={busy} mode={mode} setMode={setMode} name={assistantName}
+                {/* Only the current prompt's sub-agents and plan dock here; every
+                    earlier prompt's live in the side panel, grouped per prompt. */}
+                {!room && <RouteBanner hint={routeHint} onGo={followRoute} onDismiss={dismissRouteHint} />}
+                {room?.id === "magister" && (
+                  <LessonStrip lesson={lesson} suggestions={learnSuggestions}
+                               onSuggestion={(s) => send(`Let's do this: ${s.text}`)}
+                               onAskDoubt={() => window.dispatchEvent(new CustomEvent("namma-open-doubts"))} />
+                )}
+                {room?.room === "projects" && (
+                  <ChangesPanel sessionId={currentSessionId?.()} signal={codeSignal} lastCheck={lastCheck} />
+                )}
+                {!rightPane && <RunsPanel runs={currentPromptRuns(runs, messages)} />}
+                {!rightPane && <TodoPanel todos={currentPromptTodos(todos, todosFor, messages)} working={busy || status === "stopping"} />}
+                <Composer draftKey={draftKeyFor(currentSessionId?.())} skills={skills} onSend={handleSend} onStop={stop} busy={busy} mode={mode} setMode={setMode} name={assistantName}
                           handsfree={handsfree} setHandsfree={setHandsfree} handsfreeStatus={handsfreeStatus}
-                        modelLabel={modelLabel} onOpenModelPicker={() => setPickerOpen(true)} />
+                        modelLabel={modelLabel} onOpenModelPicker={() => setPickerOpen(true)}
+                        room={room} projectMode={projectMode} setProjectMode={setProjectMode} />
                 <div className="text-center text-2xs text-fg-subtle mt-1.5">
                   {assistantName} can make mistakes. Verify important actions.
                 </div>

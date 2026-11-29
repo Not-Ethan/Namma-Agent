@@ -191,6 +191,22 @@ button, svg, [role="button"], nav, [data-chrome] { -webkit-user-select: none; us
 }
 .dark .brand-logo-ink { background-color: rgb(var(--coin-ink)); }
 
+/* A prompt the side panel jumped to flashes once (promptGroups.jumpToMessage). */
+@keyframes msg-flash { 0%, 100% { box-shadow: none; } 30% { box-shadow: 0 0 0 3px rgb(var(--accent) / 0.45); } }
+.msg-flash > :first-child { animation: msg-flash 1.6s ease-out; border-radius: 1rem; }
+@media (prefers-reduced-motion: reduce) { .msg-flash > :first-child { animation: none; outline: 2px solid rgb(var(--accent)); } }
+
+/* Persona coins (2026-11-27): each persona's engraving on the same solid coin
+   as the logo, tinted by the same tokens, so it follows every theme. The masks
+   are set inline (components/PersonaPortrait.jsx). */
+.persona-coin-fill, .persona-coin-ink {
+  -webkit-mask-position: 50% 85%; mask-position: 50% 85%;
+  -webkit-mask-size: 92% 92%; mask-size: 92% 92%;
+  -webkit-mask-repeat: no-repeat; mask-repeat: no-repeat;
+}
+.persona-coin-fill { background-color: rgb(var(--coin-face)); }
+.persona-coin-ink { background-color: rgb(var(--coin-ink)); }
+
 /* The solid medallion (home screen): an opaque coin face, a crisp rim and the
    bold engraving, the same look as the small sidebar mark, just larger. */
 .brand-medallion-solid,

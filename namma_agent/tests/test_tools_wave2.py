@@ -45,7 +45,21 @@ def test_web_extract_strips_html(reg, monkeypatch):
     monkeypatch.setattr(webmod, "_fetch_url",
                         lambda url, timeout=10: "<html><body><p>Hello</p><script>x</script></body></html>")
     r = reg.execute("web_extract", {"url": "https://example.com"})
-    assert r.ok and "Hello" in r.content and "x" not in r.content
+    assert r.ok and r.content == "[page: https://example.com]\nHello"     # script text dropped
+
+
+def test_web_extract_prefers_the_main_region_and_drops_chrome(reg, monkeypatch):
+    """GitHub-style pages: chrome before <main> used to eat the extract budget
+    (2026-11-27 run review)."""
+    body = ("<html><body><div role='alert'>You signed in with another tab or window.</div>"
+            "<a href='#start'>Skip to content</a><div hidden>secret menu</div>"
+            "<main><h1>v1.20.2</h1><p>" + "Release notes text. " * 20 + "</p><br><img src='x.png'></main>"
+            "<div>Footer-ish links</div></body></html>")
+    monkeypatch.setattr(webmod, "_fetch_url", lambda url, timeout=10: body)
+    r = reg.execute("web_extract", {"url": "https://github.com/x/y/releases"})
+    assert r.content.startswith("[page: https://github.com/x/y/releases]\nv1.20.2 Release notes")
+    for junk in ("signed in", "Skip to content", "secret menu", "Footer-ish"):
+        assert junk not in r.content
 
 
 def test_web_extract_requires_http(reg):

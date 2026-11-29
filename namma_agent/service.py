@@ -154,6 +154,13 @@ class NammaAgentService(SetupMixin):
                                         getattr(self, "engram", None).writer
                                         if getattr(self, "engram", None) is not None
                                         else None))
+        # Phase 12–13: the locked rooms' own tools — the Learning Room (Magister,
+        # Paedagogus) and the Projects coding agent (Faber, Mensor, crew).
+        from namma_agent.core.coding_tools import register_coding_tools
+        from namma_agent.core.learning_room_tools import register_learning_room_tools
+        with self.registry.categorize("learning"):
+            register_learning_room_tools(self.registry, self.db)
+        register_coding_tools(self.registry, self.db)
         # Auto-discover capability tools (file/shell/system/apps/...). Skipped
         # when a registry is injected (tests provide their own minimal set).
         self.mcp = None
@@ -296,6 +303,11 @@ class NammaAgentService(SetupMixin):
         # thread, so it is OPT-IN (config comms.inbound_enabled, default off) per
         # the "no hidden background processes" preference.
         self.comms = self._build_comms() if registry is None else None
+        # Phase 8: linked devices (phones, other desktops) get their proactive
+        # messages through the app inbox — one more channel on the manager.
+        if self.comms is not None:
+            from namma_agent.core.devices import AppInboxChannel
+            self.comms.app = AppInboxChannel(self.devices)
         # Expose the live manager to stateless tools (send_notification) so they
         # reach the running channels — incl. the connected WhatsApp QR session.
         from namma_agent.core.interactive import set_comms
@@ -1051,8 +1063,10 @@ class NammaAgentService(SetupMixin):
         first, desktop notification as the fallback."""
         if self.comms is not None and self.comms.any_available:
             try:
-                self.comms.send(f"📋 {name}\n\n{content}")
-                return
+                sent = self.comms.send_each(f"📋 {name}\n\n{content}")
+                # The phone inbox alone doesn't reach someone at this desk.
+                if any(ch != "app" for ch in sent):
+                    return
             except Exception:  # noqa: BLE001 — fall through to the desktop
                 pass
         try:
@@ -1114,8 +1128,9 @@ class NammaAgentService(SetupMixin):
         channels first, desktop notification as the fallback."""
         if self.comms is not None and self.comms.any_available:
             try:
-                self.comms.send(f"🔔 {name}\n\n{content}")
-                return
+                sent = self.comms.send_each(f"🔔 {name}\n\n{content}")
+                if any(ch != "app" for ch in sent):
+                    return
             except Exception:  # noqa: BLE001 — fall through to the desktop
                 pass
         try:
@@ -1387,6 +1402,19 @@ class NammaAgentService(SetupMixin):
         except Exception:  # noqa: BLE001
             return None
 
+    # -- linked devices (Phase 8 gateway) ----------------------------------
+
+    @property
+    def devices(self):
+        """The linked-device store (device keys, pairing codes, app inbox).
+        Built on first use so test services that never touch it stay cheap."""
+        store = self.__dict__.get("_devices")
+        if store is None:
+            from namma_agent.core.devices import DeviceStore
+            store = DeviceStore()
+            self.__dict__["_devices"] = store
+        return store
+
     # -- comms -------------------------------------------------------------
 
     @staticmethod
@@ -1407,24 +1435,41 @@ class NammaAgentService(SetupMixin):
         messages AS THEY HAPPEN, and stripped from the final reply so they aren't
         repeated. Channels without a progress sink (or simple turns with no tool
         rounds) behave exactly as before — one message with the whole answer."""
-        from namma_agent.core.interactive import get_progress_sink
+        from namma_agent.core.interactive import (
+            get_activity_sink,
+            get_channel_approver,
+            get_progress_sink,
+        )
 
         progress = get_progress_sink()
+        activity = get_activity_sink()
         sent: list[str] = []
         sink = None
-        if progress is not None:
-            def sink(event_type, payload, _p=progress, _sent=sent):
-                if event_type == "preamble":
+        if progress is not None or activity is not None:
+            def sink(event_type, payload, _p=progress, _a=activity, _sent=sent):
+                if event_type == "preamble" and _p is not None:
                     line = (payload.get("text") or "").strip()
                     if line:
                         _sent.append(line)
                         _p(line)
+                elif _a is not None and event_type in ("tool_started", "tool_finished"):
+                    try:
+                        _a(event_type, payload)
+                    except Exception:  # noqa: BLE001 — a status line never breaks a turn
+                        pass
 
-        # Remote channels have no approval round-trip: the policy follows the
-        # sender's trust level (set as a contextvar by the bridge) instead of
-        # approval=None, which would skip the destructive-tool gate entirely.
+        # Remote channels have no approval round-trip by default: the policy
+        # follows the sender's trust level (set as a contextvar by the bridge)
+        # instead of approval=None, which would skip the destructive-tool gate.
+        # Phase 8: an owner channel that can ask (Telegram buttons) may opt in to
+        # a real yes/no round-trip with comms.approvals: ask.
         from namma_agent.core.trust import channel_approval, get_message_trust
-        approval = channel_approval(get_message_trust(), self.config)
+        level = get_message_trust()
+        approval = channel_approval(level, self.config)
+        approver = get_channel_approver()
+        if (approver is not None and level == "owner"
+                and str((self.config.get("comms") or {}).get("approvals", "auto")).lower() == "ask"):
+            approval = approver
         res = self.run_turn(text, session_id=session_id, sink=sink, mode=mode,
                             askpass=askpass, model_id=model, approval=approval)
         content = self._strip_sent_preambles(res.content, sent) if sent else res.content
@@ -1532,21 +1577,35 @@ class NammaAgentService(SetupMixin):
         """Store/update one secret in the vault (and the live environment, so it
         takes effect without a restart)."""
         import os as _os
+        import re as _re
 
-        from namma_agent.core.secrets import get_store
+        from namma_agent.core.secrets import get_store, refresh_redaction
 
+        name = (name or "").strip().upper()
+        value = (value or "").strip()
+        if not _re.match(r"^[A-Z][A-Z0-9_]{1,63}$", name):
+            return {"ok": False, "error": "Use letters, digits and underscores, starting with a "
+                                          "letter (e.g. CONTEXT7_API_KEY).", **self.secrets_overview()}
+        if not value or any(c in value for c in "\r\n\x00"):
+            return {"ok": False, "error": "The value is empty or has a line break.",
+                    **self.secrets_overview()}
         store = get_store()
         if not store.set(name, value):
-            return {"ok": False, "error": "invalid name or empty value",
+            return {"ok": False, "error": "The vault refused that name or value.",
                     **self.secrets_overview()}
-        _os.environ[name.strip()] = value.strip()
-        return self.secrets_overview()
+        _os.environ[name] = value
+        refresh_redaction()
+        return {"ok": True, "saved": name, **self.secrets_overview()}
 
     def secret_delete(self, name: str) -> dict:
-        from namma_agent.core.secrets import get_store
+        import os as _os
+
+        from namma_agent.core.secrets import get_store, refresh_redaction
 
         get_store().delete(name)
-        return self.secrets_overview()
+        _os.environ.pop(name, None)
+        refresh_redaction()
+        return {"ok": True, "deleted": name, **self.secrets_overview()}
 
     def migrate_secrets(self, scrub: bool = False) -> dict:
         """Opt-in: move secret-looking `.env` entries into the vault."""
@@ -1594,11 +1653,13 @@ class NammaAgentService(SetupMixin):
         if not self.comms.any_available:
             return {**self.comms_status(),
                     "error": "No channels are configured. Add a token in Settings → Messaging first."}
+        from namma_agent.comms.actions import ChannelActions
         from namma_agent.core.trust import channel_trust
 
         self.comms.start_inbound(self._channel_turn, name=self.persona.name,
                                  get_models=self.configured_models,
-                                 trust_for=lambda ch: channel_trust(ch, self.config))
+                                 trust_for=lambda ch: channel_trust(ch, self.config),
+                                 actions=ChannelActions(self))
         return self.comms_status()
 
     def stop_comms(self) -> dict:
@@ -1606,6 +1667,102 @@ class NammaAgentService(SetupMixin):
         if self.comms is not None:
             self.comms.stop()
         return self.comms_status()
+
+    # -- WhatsApp (redesign 2026-11-27: one panel, QR or Cloud API) ---------
+
+    def whatsapp_status(self) -> dict:
+        """Everything the Messaging → WhatsApp panel renders: the selected
+        backend and that backend's live state (QR link steps, or the Cloud
+        API's config and verification)."""
+        from namma_agent.comms.whatsapp import WhatsAppChannel
+        from namma_agent.comms.whatsapp_qr import shared_channel, whatsapp_mode
+
+        mode = whatsapp_mode()
+        comms = self.comms
+        ready = bool(comms and comms.whatsapp_inbound_ready())
+        out = {"mode": mode, "gateway_running": bool(comms and comms.running),
+               "inbound_ready": ready}
+        if mode == "qr":
+            out["qr"] = shared_channel().status()
+        else:
+            ch = comms.whatsapp if comms and isinstance(comms.whatsapp, WhatsAppChannel) else WhatsAppChannel()
+            out["cloud"] = ch.status(inbound_ready=ready)
+        return out
+
+    def whatsapp_set_mode(self, mode: str) -> dict:
+        """Switch backend (qr | cloud) live: persist it, swap the channel, and
+        restart the gateway if it was running so inbound follows."""
+        from namma_agent.core.secrets import save_settings_env
+
+        mode = (mode or "").strip().lower()
+        if mode not in ("qr", "cloud"):
+            return {"ok": False, "error": "mode must be qr or cloud", **self.whatsapp_status()}
+        save_settings_env({"NAMMA_WHATSAPP_MODE": mode})
+        if self.comms is not None:
+            was_running = self.comms.running
+            if was_running:
+                self.comms.stop()
+            self.comms.switch_whatsapp()
+            if was_running and self.comms.any_available:
+                self.start_comms()
+        return {"ok": True, **self.whatsapp_status()}
+
+    def whatsapp_set_number(self, number: str) -> dict:
+        """Save the recipient (E.164 digits; '' = the linked account itself)."""
+        from namma_agent.comms.whatsapp_qr import normalize_number
+        from namma_agent.core.secrets import save_settings_env
+
+        digits = normalize_number(number)
+        if number and not (7 <= len(digits) <= 15):
+            return {"ok": False, "error": "Use the full number with the country code, e.g. 919876543210.",
+                    **self.whatsapp_status()}
+        save_settings_env({"NAMMA_WHATSAPP_TO": digits})
+        return {"ok": True, **self.whatsapp_status()}
+
+    def whatsapp_link(self, action: str = "start", pair_phone: str = "") -> dict:
+        """QR session actions: start | retry | relink | unlink | stop. Linking
+        no longer waits for the gateway: the session opens at once, and the
+        gateway (when running) answers messages over it."""
+        from namma_agent.comms.whatsapp_qr import shared_channel, whatsapp_mode
+
+        if whatsapp_mode() != "qr":
+            return {"ok": False, "error": "Choose 'Link my phone' first.", **self.whatsapp_status()}
+        ch = shared_channel()
+        if self.comms is not None and self.comms.whatsapp is not ch:
+            self.comms.switch_whatsapp()
+        fn = {"start": lambda: ch.start(pair_phone=pair_phone), "retry": ch.retry,
+              "relink": lambda: ch.relink(pair_phone=pair_phone), "unlink": ch.unlink,
+              "stop": lambda: (ch.stop(), True)[1]}.get(action)
+        if fn is None:
+            return {"ok": False, "error": f"unknown action {action!r}", **self.whatsapp_status()}
+        ok = bool(fn())
+        # Linking is the opt-in to two-way chat: bring the gateway up so the
+        # phone can talk to the assistant as soon as the link completes.
+        if ok and action in ("start", "retry", "relink") and self.comms is not None                 and not self.comms.running:
+            self.start_comms()
+        return {"ok": ok, **self.whatsapp_status()}
+
+    def whatsapp_verify(self) -> dict:
+        """Cloud API: check the token + phone-number ID against Meta."""
+        from namma_agent.comms.whatsapp import WhatsAppChannel
+
+        ch = self.comms.whatsapp if self.comms and isinstance(self.comms.whatsapp, WhatsAppChannel)             else WhatsAppChannel()
+        res = ch.verify()
+        return {**res, "status": self.whatsapp_status()}
+
+    def whatsapp_test(self, text: str = "") -> dict:
+        """Send a test message on the active backend and report the outcome."""
+        from namma_agent.comms.whatsapp import WhatsAppChannel
+        from namma_agent.comms.whatsapp_qr import shared_channel, whatsapp_mode
+        from namma_agent.config import assistant_name
+
+        text = (text or "").strip() or f"✅ {assistant_name()} is connected to WhatsApp."
+        if whatsapp_mode() == "qr":
+            res = shared_channel().send_now(text)
+        else:
+            ch = self.comms.whatsapp if self.comms and isinstance(self.comms.whatsapp, WhatsAppChannel)                 else WhatsAppChannel()
+            res = ch.send_now(text)
+        return {**res, "status": self.whatsapp_status()}
 
     # -- voice -------------------------------------------------------------
 
@@ -1629,9 +1786,18 @@ class NammaAgentService(SetupMixin):
         prov = self.provider
         names = getattr(prov, "_providers", None)
         provider_names = [p.name for p in names] if names else [prov.name]
+        from namma_agent.version import __version__
+        default = self.default_model_info()
         return {
             "provider": provider_names,
-            "model": getattr(prov, "model", ""),
+            # The model a chat's "Default" actually runs on (the active model
+            # profile), never the shipped `provider:` placeholder once the user
+            # has configured models (owner report 2026-11-29: the composer said
+            # "big-pickle", a model they never set up).
+            "model": default["label"],
+            "model_id": default["id"],
+            "model_name": default["model"],
+            "version": __version__,
             "persona": self.persona.id,
             "assistant_name": self.persona.name,
             # The mode a new chat opens in (Settings → Behavior → Default mode);
@@ -1643,6 +1809,27 @@ class NammaAgentService(SetupMixin):
             # fresh start), so relaunching the server doesn't reopen the last chat.
             "server_id": self._server_id,
         }
+
+    def default_model_info(self) -> dict:
+        """{id, label, model} of the model a turn with no explicit choice uses:
+        the active configured model profile; with none configured, the legacy
+        `provider:` chain only when it can actually run (its key is set) — else
+        empty, so no client advertises a model the user doesn't have."""
+        try:
+            profiles = self._model_profiles or {}
+        except AttributeError:
+            profiles = {}
+        if profiles:
+            mid = self.active_model_id()
+            prof = profiles.get(mid) or next(iter(profiles.values()))
+            return {"id": prof.get("id", mid), "model": prof.get("model", ""),
+                    "label": prof.get("label") or prof.get("model", "")}
+        model = getattr(self.provider, "model", "") or ""
+        try:
+            ready = bool(self.provider_ready())
+        except Exception:  # noqa: BLE001
+            ready = False
+        return {"id": "", "model": model if ready else "", "label": model if ready else ""}
 
     def _default_mode(self) -> str:
         mode = str((self.config.get("conversation") or {}).get("default_mode") or "agent").lower()
@@ -1752,6 +1939,31 @@ class NammaAgentService(SetupMixin):
         # so it's recallable later (cross-session memory). Visible + best-effort.
         self._summarize_pending(limit=1)
         return self.agent.new_session()
+
+    def record_turn_error(self, session_id: str, text: str, message: str) -> Optional[int]:
+        """Save a failed turn so it's still there after switching chats or a
+        reload (owner report 2026-11-27): the prompt (if the turn failed before
+        saving it; secrets redacted) and the error as a turn with role "error".
+        Error turns never enter the model's history or the search index (only
+        user/assistant turns do). Returns the error turn's id."""
+        from namma_agent.core.logger import logger
+        from namma_agent.core.setup import redact_secrets
+
+        if not session_id:
+            return None
+        try:
+            clean, _ = redact_secrets(text or "")
+            last = (self.db.session_turns(session_id, limit=10000) or [None])[-1]
+            already_saved = bool(last and last["role"] == "user" and last["content"] == clean)
+            if clean.strip() and not already_saved:
+                # The turn died before its prompt was stored: store it, so the
+                # error has its question above it.
+                self.db.add_turn(session_id, "user", clean)
+            return self.db.add_turn(session_id, "error", (message or "Something went wrong.")[:4000],
+                                    meta={"error": True})
+        except Exception as exc:  # noqa: BLE001 — reporting an error must not raise another
+            logger.warning("[turn] couldn't save the error: %s", exc)
+            return None
 
     def auto_title(self, session_id: str) -> Optional[str]:
         """Generate a short title for a chat from its first exchange, once. Skips
@@ -2020,8 +2232,20 @@ class NammaAgentService(SetupMixin):
         welcome card when Namma Agent doesn't yet know the user's name."""
         name = self.db.get_fact("name")
         # Phase 5: first run also needs at least one model the app can call.
+        ready = self.provider_ready()
+        try:
+            models = len(self.configured_models() or [])
+        except Exception:  # noqa: BLE001
+            models = 0
+        # The full-screen provider wizard is for a FIRST run only: once any
+        # model is configured, the app opens on the chat home even when that
+        # model's key can't be read right now (owner report 2026-11-27: after
+        # an update the wizard came back although models were set up). A key
+        # problem then shows where it happens (the turn's error, Settings →
+        # Model), not as a reset-looking onboarding screen.
         return {"needed": not bool(name), "name": name,
-                "provider_ready": self.provider_ready()}
+                "provider_ready": ready, "models_configured": models,
+                "show_provider_onboarding": (not ready) and models == 0}
 
     def complete_onboarding(self, name: str = "", facts: Optional[dict] = None) -> dict:
         # The name row is only the "onboarding done" flag for the welcome card —

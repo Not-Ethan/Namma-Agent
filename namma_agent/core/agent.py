@@ -160,6 +160,17 @@ _COMPACT_SYSTEM = (
 # and comms tools are exempt — their results already carry the proof (exit code,
 # "message sent").
 _VERIFY_CATEGORIES = {"file_ops", "documents", "authoring", "convert"}
+#: Lesson-planner branches whose turn must end with a check (ask_question).
+_CHECK_BRANCHES = {"lesson.start", "lesson.teach", "lesson.visual_due", "lesson.check_due",
+                   "lesson.graded", "lesson.to_grade", "lesson.not_yet"}
+_CHECK_NUDGE = (
+    "[system] Your lesson turn ended without a check, so the learner has nothing to answer and "
+    "their understanding isn't measured. Do NOT repeat what you already wrote. Call ask_question "
+    "now to check the idea you just taught (tag it with its objective id; pick a type that fits — "
+    "a visual question, ordering or explain-in-your-words are good), with at most one short "
+    "lead-in sentence."
+)
+
 _VERIFY_NUDGE = (
     "[system] You changed files this turn but never checked the result. Before "
     "giving your final answer, VERIFY the change actually worked — re-read the "
@@ -227,6 +238,76 @@ _CAPTION_DECORATION = " *_·•|–—-\t\r"
 # turns that legitimately skip it are social pleasantries and the module-completion
 # recap (see `_should_force_visual`).
 _VISUAL_TOOLS = ("render_diagram", "fetch_image", "render_simulation")
+
+# A diagram the model drew inline as a ```mermaid / ```chart / ```visual fence is
+# rendered by the chat itself (with its Code / Image / Zoom toolbar) — it IS the
+# turn's visual, so the forced-visual guard must not draw a duplicate after it.
+_INLINE_VISUAL_RE = re.compile(r"```(mermaid|chart|visual)\b", re.I)
+
+
+_MODEL_CARD_RE = re.compile(r"```(?:question|replies)[ \t]*\n.*?```", re.S | re.I)
+
+
+_ANY_FENCE_JSON_RE = re.compile(r"```[a-zA-Z]*[ \t]*\n(\s*\{.*?\}\s*)```", re.S)
+
+
+def _room_text(text: str, room) -> str:
+    """A room agent's own words, minus any question / replies block it typed
+    itself — those only come from tools (ask_question, the module intro)."""
+    text = (text or "").strip()
+    if room is None:
+        return text
+    text = _MODEL_CARD_RE.sub("", text)
+
+    # A question spec typed into any other block (```json …) would show as raw
+    # JSON (owner report 2026-11-28) — drop it too.
+    def _json_card(m: "re.Match") -> str:
+        import json
+        try:
+            spec = json.loads(m.group(1))
+        except (ValueError, TypeError):
+            return m.group(0)
+        if isinstance(spec, dict) and ("qtype" in spec or ("prompt" in spec and "options" in spec)):
+            return ""
+        return m.group(0)
+
+    text = _ANY_FENCE_JSON_RE.sub(_json_card, text)
+    return re.sub(r"\n{3,}", "\n\n", text).strip()
+
+
+def _is_media_segment(seg: str) -> bool:
+    """A surfaced artifact (image, simulation link), not the model's prose."""
+    s = (seg or "").lstrip()
+    return s.startswith("![") or s.startswith("[\u25b6")
+
+
+def _settle_lead_media(segments: list[str]) -> list[str]:
+    """Pictures the model produced BEFORE writing anything (it called the tool first)
+    go after the first paragraph of its text, not above the lesson."""
+    lead, i = [], 0
+    while i < len(segments) and (not segments[i] or _is_media_segment(segments[i])):
+        if segments[i]:
+            lead.append(segments[i])
+        i += 1
+    if not lead or i >= len(segments):
+        return segments
+    head, _, rest = segments[i].partition("\n\n")
+    placed = head + "\n\n" + "\n\n".join(lead) + (("\n\n" + rest) if rest else "")
+    return [placed, *segments[i + 1:]]
+
+
+def has_inline_visual(text: str) -> bool:
+    return bool(_INLINE_VISUAL_RE.search(text or ""))
+
+
+# The media tools end their result with "· [⬇ Download …](url)" for channels that
+# need a link (Telegram). In the chat the image viewer already offers download,
+# so the surfaced reply keeps the picture and its caption, not the link.
+_DOWNLOAD_LINK_RE = re.compile(r"\s*·\s*\[⬇[^\]]*\]\([^)]*\)")
+
+
+def surface_media(md: str) -> str:
+    return _DOWNLOAD_LINK_RE.sub("", (md or "").strip()).strip()
 
 # Pure greeting / smalltalk from the learner — the one kind of turn that doesn't
 # need a picture. Matched against the WHOLE user message, so a real question that
@@ -408,6 +489,18 @@ ApprovalFn = Callable[[str, dict], bool]
 _STEP_OUTPUT_CAP = 6000
 
 
+def _running_step(steps: list[dict], payload: dict) -> list[dict]:
+    """The running tool step a finished event belongs to (0 or 1 items)."""
+    cid = payload.get("call_id")
+    running = [st for st in steps if st.get("kind") == "tool" and st.get("state") == "running"
+               and st.get("tool") == payload.get("tool")]
+    if cid:
+        by_id = [st for st in running if st.get("call_id") == cid]
+        if by_id:
+            return by_id[:1]
+    return running[:1]
+
+
 def _record_step(steps: list[dict], event_type: str, payload: dict) -> None:
     """Fold a live turn event into the structured activity timeline — the SAME shape
     the web UI builds from the websocket stream, so the persisted steps and the live
@@ -424,18 +517,20 @@ def _record_step(steps: list[dict], event_type: str, payload: dict) -> None:
         steps.append({"kind": "preamble", "text": payload.get("text") or ""})
     elif event_type == "tool_started":
         steps.append({"kind": "tool", "tool": payload.get("tool"),
-                      "args": payload.get("args") or {}, "state": "running"})
+                      "args": payload.get("args") or {}, "state": "running",
+                      **({"call_id": payload["call_id"]} if payload.get("call_id") else {})})
     elif event_type == "tool_finished":
-        for st in reversed(steps):
-            if st.get("kind") == "tool" and st.get("tool") == payload.get("tool") \
-                    and st.get("state") == "running":
-                st["state"] = "ok" if payload.get("ok") else "fail"
-                st["summary"] = payload.get("summary") or ""
-                if payload.get("output"):
-                    st["output"] = payload["output"]
-                if payload.get("ms") is not None:
-                    st["ms"] = payload["ms"]
-                break
+        # Match the finished call to ITS start: by call id (parallel batches
+        # start every call before any finishes), else the oldest running step
+        # of that tool. Matching the newest one reversed parallel results (the
+        # 2026-11-27 run review: Milvus results shown under Qdrant queries).
+        for st in _running_step(steps, payload):
+            st["state"] = "ok" if payload.get("ok") else "fail"
+            st["summary"] = payload.get("summary") or ""
+            if payload.get("output"):
+                st["output"] = payload["output"]
+            if payload.get("ms") is not None:
+                st["ms"] = payload["ms"]
     elif event_type == "plan_updated":
         # The plan card: the latest update_todos snapshot replaces the previous one.
         steps[:] = [s for s in steps if s.get("kind") != "plan"]
@@ -443,6 +538,36 @@ def _record_step(steps: list[dict], event_type: str, payload: dict) -> None:
     elif event_type in _NOTICE_TEXT:
         steps.append({"kind": "notice", "text": _NOTICE_TEXT[event_type](payload)})
 
+
+#: Planner-note prefix per room agent ("[lesson planner: …]").
+_ROOM_NOTE = {"magister": "lesson", "paedagogus": "path", "faber": "build", "mensor": "plan",
+              "interpres": "doubt"}
+
+
+def _room_label(branch: str) -> str:
+    from namma_agent.core import coding_tree, learning_tree
+    return learning_tree.LABELS.get(branch) or coding_tree.LABELS.get(branch) or branch
+
+
+#: Human labels for the setup planner's branches (core/setup_tree.py).
+_PLANNER_LABELS = {
+    "mcp.needs_secret": "opened the secure key field",
+    "mcp.connected": "the server is connected",
+    "mcp.connecting": "the server is connecting",
+    "mcp.failed": "the server failed to connect",
+    "mcp.add_failed": "adding the server failed",
+    "mcp.declined": "you declined adding the server",
+    "mcp.needs_params": "the server needs more details",
+    "mcp.remove": "removing a server",
+    "mcp.other": "an MCP server outside the catalogue",
+    "mcp.verified": "checked the new server's connection",
+    "capabilities": "what setup mode can do",
+    "off_topic": "outside setup",
+    "provider": "AI providers and models",
+    "google": "Google Workspace",
+    "mail": "an email account",
+    "messaging": "a messaging channel",
+}
 
 #: Turn notices worth showing in the activity timeline (Phase 4).
 _NOTICE_TEXT = {
@@ -453,6 +578,11 @@ _NOTICE_TEXT = {
                                     "Summarized earlier messages to fit the context window"),
     "turn_budget_exceeded": lambda p: (f"Stopped at the turn token budget "
                                        f"({p.get('tokens', 0):,} of {p.get('budget', 0):,})"),
+    # The deterministic decision layer (core/reflexes.py) made a call itself.
+    "reflex": lambda p: f"Decision layer: {p.get('detail') or p.get('name')}",
+    # The setup planner (core/setup_tree.py) picked this turn's branch.
+    "planner": lambda p: (f"{p.get('planner') or 'Setup'} planner: "
+                          f"{p.get('detail') or _PLANNER_LABELS.get(p.get('branch'), p.get('branch'))}"),
 }
 
 
@@ -580,6 +710,9 @@ class Agent:
         # One-shot "verify your file change before answering" nudge (see
         # _VERIFY_CATEGORIES / _VERIFY_NUDGE).
         self.verify_after_writes = bool(verify_after_writes)
+        # Locked rooms (Phase 12–13): Learning-Room and project chats run as their
+        # room agent. Tests that drive a bare Agent can turn it off.
+        self.rooms_enabled = True
         # Phase 7b: CheckpointStore (or None). Snapshots the files a destructive
         # write-ish tool is about to change so the turn can be rolled back.
         self.checkpoints = checkpoints
@@ -683,6 +816,14 @@ class Agent:
         # the log line, the model, the transcript and the turn_started echo.
         from namma_agent.core.setup import redact_secrets
         user_input, pasted_secrets = redact_secrets(user_input)
+        # Locked rooms (core/rooms.py): a Learning-Room or project chat belongs to
+        # its room agent (Magister / Paedagogus / Faber / Mensor) whatever the
+        # composer's mode says — the session decides, like Setup mode's lock.
+        from namma_agent.core import rooms as _rooms
+        room_id = _rooms.resolve(self.db, session_id, mode) if self.rooms_enabled else None
+        room = _rooms.agent(room_id) if room_id else None
+        if room is not None:
+            mode = room_id
         # chat mode = pure conversation: no tools, no skills, no memory writes via tools.
         chat_mode = (mode or "agent").lower() == "chat"
         # setup mode = the configuration guide: its own prompt and small toolset.
@@ -698,21 +839,86 @@ class Agent:
         trust = get_message_trust()
         untrusted = trust == "untrusted"
         logger.info("[turn] mode=%s trust=%s session=%s :: %s",
-                    "chat" if chat_mode else ("setup" if setup_mode else "agent"), trust,
+                    room_id or ("chat" if chat_mode else ("setup" if setup_mode else "agent")), trust,
                     session_id[:8], user_input[:120].replace("\n", " "))
         emit("turn_started", {"session_id": session_id, "text": user_input, "mode": mode,
                               "trust": trust})
         if pasted_secrets:
             emit("secret_redacted", {"session_id": session_id, "text": user_input,
                                      "labels": [f["label"] for f in pasted_secrets]})
+        # Room routing (core/routing.py): a plain chat that is really learning or
+        # really project work gets a banner pointing at the Learning Room or
+        # Projects. Deterministic, once per chat per room, owner chats only.
+        if (room is None and not setup_mode and trust == "owner" and self.usage_kind == "turn"
+                and self.rooms_enabled):
+            try:
+                from namma_agent.core import routing
+                sess = self.db.get_session(session_id) or {}
+                if (sess.get("kind") or "chat") == "chat" and not sess.get("project_id"):
+                    recent = [t.get("content") or "" for t in self.db.recent_turns(session_id, limit=8)
+                              if t.get("role") == "user"]
+                    hint = routing.suggest_once(session_id, user_input, recent)
+                    if hint:
+                        emit("route_suggestion", {"session_id": session_id, **hint})
+            except Exception as exc:  # noqa: BLE001 — a banner never breaks a turn
+                logger.debug("[turn] routing failed: %s", exc)
 
         # Tool defs first: the system prompt's steering blocks (memory / TODO) key
         # off what THIS turn actually exposes, which an allow-list may have scoped.
-        if setup_mode:
+        if room is not None:
+            tool_defs = self.registry.definitions(only=set(room["tools"]))
+        elif setup_mode:
             from namma_agent.core.setup_tools import SETUP_TOOLS
             tool_defs = self.registry.definitions(only=set(SETUP_TOOLS))
         else:
             tool_defs = [] if chat_mode else self._tool_defs_for(session_id, provider)
+        # Setup planner (core/setup_tree.py): a behaviour tree ticks over the live
+        # setup state before the model. It does the fixed steps itself (secure
+        # field, add a preset server, read back its status), and hands the model a
+        # short note plus, in Setup mode, only the tools this step needs. Owner
+        # turns in the app only; the model still writes the reply.
+        planner = None
+        room_planner = None
+        if room is not None:
+            # The room's own behaviour tree (core/learning_tree.py,
+            # core/coding_tree.py) ticks first: it grades card answers, tracks
+            # the lesson / build state and hands the model a short note and
+            # the tools this step needs.
+            try:
+                room_planner = self._room_plan(room_id, user_input, session_id, emit)
+            except Exception as exc:  # noqa: BLE001 — the planner never breaks a turn
+                logger.warning("[turn] %s planner failed: %s", room_id, exc)
+            if room_planner is not None:
+                logger.info("[turn] %s planner: %s (%s)", room_id, room_planner.branch,
+                            " > ".join(room_planner.trace[-6:]))
+                emit("planner", {"session_id": session_id, "branch": room_planner.branch,
+                                 "planner": room["role"],
+                                 "detail": _room_label(room_planner.branch),
+                                 "actions": room_planner.actions})
+                if room_planner.tools is not None:
+                    keep = set(room_planner.tools)
+                    tool_defs = [d for d in tool_defs if d["name"] in keep]
+        elif not chat_mode and trust == "owner":
+            from namma_agent.core.interactive import get_progress_sink as _gps
+            if _gps() is None:
+                try:
+                    from namma_agent.core import setup_tree
+                    earlier = [t.get("content") or "" for t in self.db.recent_turns(session_id, limit=8)
+                               if t.get("role") == "user"]
+                    planner = setup_tree.plan_turn(
+                        text=user_input, mode="setup" if setup_mode else "agent",
+                        session_id=session_id, registry=self.registry, approval=approval,
+                        emit=emit, earlier=earlier)
+                except Exception as exc:  # noqa: BLE001 — the planner never breaks a turn
+                    logger.warning("[turn] setup planner failed: %s", exc)
+                    planner = None
+        if planner is not None:
+            logger.info("[turn] setup planner: %s (%s)", planner.branch, " > ".join(planner.trace[-6:]))
+            emit("planner", {"session_id": session_id, "branch": planner.branch,
+                             "detail": _PLANNER_LABELS.get(planner.branch, planner.branch),
+                             "actions": planner.actions})
+            if setup_mode and planner.tools is not None:
+                tool_defs = [d for d in tool_defs if d["name"] in planner.tools]
         if untrusted:
             # Same rule as sub-agents: no destructive tools without an owner to
             # approve them. Stripped from the model's view here, and declined at
@@ -729,7 +935,7 @@ class Agent:
         # scope, so it is identical on every request (prompt-cache friendly).
         from namma_agent.core import tool_search as _ts
         tool_defs, deferred_defs = _ts.split_tools(
-            tool_defs, {"mode": "off"} if setup_mode else self.tool_search_settings)
+            tool_defs, {"mode": "off"} if (setup_mode or room is not None) else self.tool_search_settings)
         tool_defs, trimmed = self.registry.cap_definitions(
             tool_defs, int(self.max_tools_per_request or 0))
         if trimmed:
@@ -755,10 +961,22 @@ class Agent:
                              "it was removed before reaching you and was not stored. Tell them "
                              "briefly, and if they're setting it up, offer the secure field"
                              + (f" (request_secret for {envs})" if envs else "") + ".]")
+        if planner is not None and planner.note:
+            prompt_input += f"\n\n[setup planner: {planner.note}]"
+        if room_planner is not None and room_planner.note:
+            prompt_input += f"\n\n[{_ROOM_NOTE[room_id]} planner: {room_planner.note}]"
         messages = self._build_messages(prompt_input, session_id, chat_mode=chat_mode,
                                         exposed=exposed, provider=provider,
-                                        tools_index=tools_index, setup_mode=setup_mode)
+                                        tools_index=tools_index, setup_mode=setup_mode,
+                                        room=room)
         user_turn_id = self.db.add_turn(session_id, "user", user_input)
+        if self.usage_kind == "turn":
+            # The main agent's prompt: sub-agent runs started by this turn are
+            # tagged with it, and the UI learns the prompt's saved id so the side
+            # panel can group runs, plans and files per prompt.
+            from namma_agent.core.interactive import set_current_prompt
+            set_current_prompt(user_turn_id, user_input)
+            emit("prompt_saved", {"session_id": session_id, "turn_id": user_turn_id})
         # Index of this turn's first message (the new user message): everything
         # before it (after the system prompt) is earlier history, which phase 2
         # of the context budget may fold into a summary.
@@ -793,7 +1011,10 @@ class Agent:
         # THEN replay the finished answer through `on_token`, so the picture is always
         # produced and placed BEFORE the surrounding text types out, never popped in
         # after. Plain chats stream live, token by token, as before.
-        replay_stream = teaching_session and on_token is not None
+        # Phase 12: lessons stream live like every other chat (same chat UI —
+        # the owner saw deferred, typed-out replies and late images); visuals
+        # land in place as each render tool finishes.
+        replay_stream = False
         live_on_token = None if replay_stream else on_token
         # The model's live token stream goes through a filter that drops any phantom
         # /api/media/ link as it's typed, so a fabricated image never flickers as
@@ -801,6 +1022,14 @@ class Agent:
         # tool result) bypasses the filter via the raw `on_token` and streams intact.
         # (Deferred/teaching turns don't stream live, so they need no filter.)
         stream_filter = _StreamMediaFilter(live_on_token) if live_on_token is not None else None
+        # What the setup planner already did this turn: its secure-field card sits
+        # above the model's reply, and its tool calls count as this turn's.
+        if planner is not None:
+            tools_used.extend(planner.actions)
+            if planner.fence:
+                segments.append(planner.fence)
+                if live_on_token is not None:
+                    live_on_token(planner.fence + "\n\n")
         # Provider-facing token sink: stamp time-to-first-token on the FIRST model
         # delta — before the media filter's buffering and before any deferred
         # (teaching) replay — so TTFT reflects real model latency, not the moment a
@@ -827,6 +1056,12 @@ class Agent:
         # (finish_reason "length" with zero visible tokens). Ending the turn on
         # that would deliver a blank bubble mid-task — nudge once to continue.
         empty_nudged = False
+        check_nudged = False
+        # Question cards asked this turn — placed after everything else.
+        deferred_cards: list[str] = []
+        asked_card = False      # a real question card was shown this turn
+        if room_planner is not None and getattr(room_planner, "after", ""):
+            deferred_cards.append(room_planner.after.strip())
 
         step = 0
         exit_reason = "completed"
@@ -885,7 +1120,7 @@ class Agent:
                                               "tokens": spent, "budget": budget})
                 exit_reason = "token_budget"
                 if resp.content.strip():
-                    segments.append(_mark_phantom_media(resp.content.strip()))
+                    segments.append(_mark_phantom_media(_room_text(resp.content, room)))
                 segments.append(
                     f"I stopped before finishing: this turn used {spent:,} tokens, "
                     f"over its budget of {budget:,} (Settings → Behavior → turn token "
@@ -899,6 +1134,10 @@ class Agent:
                 # chain-of-thought). Finalizing there silently drops the task
                 # mid-way, so nudge once to continue; a second empty response is
                 # surfaced as an explicit error instead of a blank bubble.
+                if (not resp.content.strip() and room is not None
+                        and (any(x.strip() for x in segments) or deferred_cards)):
+                    logger.info("[turn] %s finished after its tools (empty closing reply)", room_id)
+                    break
                 if not resp.content.strip() and not empty_nudged:
                     empty_nudged = True
                     logger.warning(
@@ -937,8 +1176,27 @@ class Agent:
                         messages.append(_assistant_turn(resp))
                     messages.append({"role": "user", "content": _VERIFY_NUDGE})
                     continue
+                # Lesson check (Phase 12, owner report 2026-11-28: after the first
+                # answer Magister previewed the next idea and stopped, no check).
+                # A Magister teaching turn that is about to end without a question
+                # gets ONE nudge to check what it just taught. The lesson text so
+                # far stays in the answer (it IS the lesson).
+                if (room_id == "magister" and not check_nudged and room_planner is not None
+                        and room_planner.branch in _CHECK_BRANCHES
+                        and "confidence gate" not in (room_planner.note or "")
+                        and not asked_card
+                        and any(d["name"] == "ask_question" for d in tool_defs)):
+                    check_nudged = True
+                    logger.info("[turn] lesson turn ended without a check — nudging ask_question")
+                    if resp.content.strip():
+                        segments.append(_mark_phantom_media(_room_text(resp.content, room)))
+                        if live_on_token is not None:
+                            live_on_token("\n\n")
+                        messages.append(_assistant_turn(resp))
+                    messages.append({"role": "user", "content": _CHECK_NUDGE})
+                    continue
                 final_content = resp.content
-                cleaned = _mark_phantom_media(resp.content.strip())
+                cleaned = _mark_phantom_media(_room_text(resp.content, room))
                 if cleaned:
                     segments.append(cleaned)
                 logger.info("[turn] final answer (%d step(s), tools=%s)", step,
@@ -954,7 +1212,7 @@ class Agent:
             if resp.content.strip():
                 if teaching_session:
                     emit("preamble", {"session_id": session_id, "text": resp.content})
-                    segments.append(_mark_phantom_media(resp.content.strip()))
+                    segments.append(_mark_phantom_media(_room_text(resp.content, room)))
                     # Mirror the final assembly in the live stream: the next round's
                     # tokens (or injected media) must start a new paragraph, exactly
                     # like the "\n\n" join below — so the bubble doesn't reflow when
@@ -977,6 +1235,9 @@ class Agent:
             # Read-only batch → run those calls concurrently up front; the loop
             # below then just consumes their results in the model's order, so
             # events, audit and the transcript stay exactly as before.
+            if room is not None:
+                from namma_agent.core.interactive import set_turn_text
+                set_turn_text("\n\n".join([*(x for x in segments if x), resp.content or ""]))
             prefetched = self._run_parallel(resp.tool_calls, exposed, emit,
                                             session_id, should_cancel)
             for tc in resp.tool_calls:
@@ -1000,8 +1261,9 @@ class Agent:
                     meta_out = (_ts.search(str(args.get("query") or ""), deferred_defs, cats)
                                 if name == "tool_search"
                                 else _ts.describe(args.get("names") or [], deferred_defs))
-                    emit("tool_started", {"session_id": session_id, "tool": name, "args": args})
-                    emit("tool_finished", {"session_id": session_id, "tool": name,
+                    emit("tool_started", {"session_id": session_id, "tool": name, "args": args,
+                                          "call_id": tc.id})
+                    emit("tool_finished", {"session_id": session_id, "tool": name, "call_id": tc.id,
                                            "ok": not meta_out.startswith("ERROR"),
                                            "summary": meta_out[:200],
                                            "output": meta_out[:_STEP_OUTPUT_CAP]})
@@ -1018,6 +1280,15 @@ class Agent:
                         messages.append({"role": "tool", "tool_call_id": tc.id,
                                          "name": tc.name, "content": f"ERROR: {unwrap_err}"})
                         continue
+                if (setup_mode or room is not None) and name not in exposed:
+                    # Setup mode is locked to the tools the planner gave this
+                    # step; a call outside them (a model reaching for a tool it
+                    # wasn't offered) is refused, not run.
+                    messages.append({"role": "tool", "tool_call_id": tc.id, "name": tc.name,
+                                     "content": (f"ERROR: '{name}' isn't available in this setup step."
+                                    if setup_mode else
+                                    f"ERROR: '{name}' isn't available to {room['role']} in this step.")})
+                    continue
                 tools_used.append(name)
                 tool = self.registry.get(name)
                 # Gate destructive tools behind the per-turn approval callback.
@@ -1032,9 +1303,9 @@ class Agent:
                         # step, so the declined confirmation would otherwise vanish
                         # from the live timeline and the persisted activity.
                         emit("tool_started", {"session_id": session_id, "tool": name,
-                                              "args": args})
+                                              "args": args, "call_id": tc.id})
                         emit("tool_finished", {
-                            "session_id": session_id, "tool": name,
+                            "session_id": session_id, "tool": name, "call_id": tc.id,
                             "ok": False, "summary": "declined",
                         })
                         # Declined attempts belong in the audit trail too — the
@@ -1049,7 +1320,8 @@ class Agent:
                     checkpoint_id = ""
                 else:
                     logger.info("[tool] → %s %s", name, _short_args(args))
-                    emit("tool_started", {"session_id": session_id, "tool": name, "args": args})
+                    emit("tool_started", {"session_id": session_id, "tool": name, "args": args,
+                                          "call_id": tc.id})
                     # Phase 7b: snapshot the files this call may change BEFORE it
                     # runs, so the user can undo an approval they regret. Never
                     # blocks the tool — a failed snapshot returns None.
@@ -1074,7 +1346,7 @@ class Agent:
                     self._discard_checkpoint(checkpoint_id)
                     checkpoint_id = ""
                 emit("tool_finished", {
-                    "session_id": session_id, "tool": name,
+                    "session_id": session_id, "tool": name, "call_id": tc.id,
                     "ok": result.ok, "summary": result.as_message_content()[:200],
                     "output": result.as_message_content()[:_STEP_OUTPUT_CAP],
                     "checkpoint": checkpoint_id,
@@ -1103,14 +1375,21 @@ class Agent:
                 media_md = ""
                 if result.ok and isinstance(data, dict):
                     if data.get("url") and not _have(data["url"]):
-                        media_md = result.as_message_content().strip()
+                        media_md = surface_media(result.as_message_content())
                     # A diagram that couldn't be rendered to an image degrades to an
                     # inline text outline — surface it the same way so the visual
                     # still appears in the answer and the turn never stalls on it.
                     elif data.get("inline") and not _have(data["inline"]):
                         media_md = data["inline"].strip()
+                if media_md and name == "ask_question" and room is not None:
+                    deferred_cards.append(media_md)
+                    asked_card = True
+                    media_md = ""
+                lead_media = (room is not None and bool(media_md)
+                              and all(_is_media_segment(x) for x in segments if x))
                 if media_md:
                     segments.append(media_md)
+                if media_md and not lead_media:
                     # Place it live, in order. The surrounding blank lines keep the
                     # image on its own paragraph between the prose before and after it;
                     # the canonical answer (segments joined by "\n\n") lands at turn end
@@ -1134,7 +1413,13 @@ class Agent:
         # position) by `_place_media` below, never dumped at the end. Safe from hangs
         # because the render itself is time-bounded.
         forced_media = ""
-        if teaching_session and not any(t in tools_used for t in _VISUAL_TOOLS):
+        # Phase 12 round 4 (owner's third live lesson): never in a locked room —
+        # it forced a picture onto turns that needed none (even the confidence
+        # question) and stacked PNGs on top of the model's own inline diagrams.
+        # Magister now draws inline ```mermaid only where a picture helps.
+        if (teaching_session and room is None
+                and not any(t in tools_used for t in _VISUAL_TOOLS)
+                and not has_inline_visual("\n\n".join(s for s in segments if s))):
             visible = "\n\n".join(s for s in segments if s).strip()
             decision_text = visible.replace(_PHANTOM_SLOT, " ").strip()
             if self._should_force_visual(user_input, decision_text, tools_used):
@@ -1142,32 +1427,93 @@ class Agent:
                     messages, decision_text, provider, tool_defs, emit, session_id,
                     tools_used, usage=usage)
 
-        # Setup guard: the user asked to set up something that needs a secret (a
-        # preset whose required token isn't stored yet) and the model didn't put
-        # the secure field in the chat. It typically ends with "once you have the
-        # token, let me know", which leaves nowhere safe to paste it. Open the
-        # field ourselves, exactly as request_secret would.
-        if setup_mode and "request_secret" not in tools_used:
-            finder = getattr(self.registry, "setup_missing_secret", None)
-            card = None
-            if callable(finder):
-                try:
-                    card = finder(user_input)
-                except Exception:  # noqa: BLE001
-                    card = None
+        # Secure-field reflex (core/reflexes.py): the user is setting up a
+        # service whose token isn't stored and the model didn't put the secure
+        # field in the chat. Models typically end with "send me the token" or
+        # "once you have it, let me know", which leaves nowhere safe to paste
+        # it. Open the field ourselves, exactly as request_secret would, in
+        # Agent mode as well as Setup mode (owner report, 2026-11-27: Agent
+        # mode asked for the token in chat), and for a follow-up turn ("I can
+        # give you the token") that names the service only in history.
+        from namma_agent.core import reflexes
+        from namma_agent.core.interactive import get_progress_sink
+        if exit_reason != "cancelled" and reflexes.secure_field_applies(mode=mode, trust=trust,
+                                         remote_channel=get_progress_sink() is not None,
+                                         tools_used=tools_used):
+            try:
+                earlier = [t.get("content") or "" for t in
+                           self.db.recent_turns(session_id, limit=9) if t.get("role") == "user"][:-1]
+            except Exception:  # noqa: BLE001
+                earlier = []
+            card = reflexes.secure_field_card(
+                user_input, getattr(self.registry, "setup_missing_secret", None), earlier)
             if card:
+                emit("reflex", {"session_id": session_id, "name": "secure_field",
+                                "detail": f"Opened the secure field for {card['name']}"})
                 emit("tool_started", {"session_id": session_id, "tool": "request_secret", "args": card})
                 result = self.registry.execute("request_secret", card)
                 emit("tool_finished", {"session_id": session_id, "tool": "request_secret",
                                        "ok": result.ok, "summary": result.as_message_content()[:200]})
                 fence = ((getattr(result, "data", None) or {}).get("inline") or "").strip()
                 if result.ok and fence:
-                    logger.info("[turn] setup guard: opened the secure field for %s", card["name"])
+                    logger.info("[turn] reflex: opened the secure field for %s", card["name"])
                     tools_used.append("request_secret")
                     segments.append(fence)
                     if live_on_token is not None:
                         live_on_token("\n\n" + fence + "\n\n")
 
+        # Connection check: any MCP server the model added this turn gets its
+        # real status read back and shown, so "it's connected" is never just a
+        # claim (core/setup_tree.verify_added). The planner's own adds report
+        # themselves and aren't counted here.
+        if "mcp_add_server" in tools_used and exit_reason != "cancelled":
+            try:
+                from namma_agent.core import setup_tree as _st
+                checked = _st.verify_added(self.registry, session_id)
+            except Exception:  # noqa: BLE001
+                checked = ""
+            if checked:
+                emit("planner", {"session_id": session_id, "branch": "mcp.verified",
+                                 "detail": _PLANNER_LABELS["mcp.verified"], "actions": []})
+                segments.append(checked)
+                if live_on_token is not None:
+                    live_on_token("\n\n" + checked)
+
+        # Room bookkeeping after the model's turn (visuals drawn, checks asked,
+        # files changed) — feeds the next turn's behaviour-tree tick.
+        if room is not None and exit_reason != "cancelled":
+            try:
+                if room_id == "interpres":
+                    pass
+                elif room_id in ("magister", "paedagogus"):
+                    from namma_agent.core import learning_tree as _lt
+                    _lt.after_turn(self.db, session_id, tools_used,
+                                   "\n\n".join(x for x in segments if x))
+                else:
+                    from namma_agent.core import coding_tree as _ct
+                    _ct.after_turn(self.db, session_id, tools_used)
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("[turn] room bookkeeping failed: %s", exc)
+
+        # Plan-closing reflex: a finished turn whose only unfinished todo is
+        # the step still marked running ticks it, so the panel never spins on
+        # after the answer is in.
+        try:
+            from namma_agent.tools.todo import finish_turn_plan
+            finished = finish_turn_plan(session_id, exit_reason)
+            if finished:
+                emit("plan_updated", {"session_id": session_id, "plan": finished})
+                emit("reflex", {"session_id": session_id, "name": "finish_plan",
+                                "detail": "Marked the last plan step done"})
+        except Exception:  # noqa: BLE001 — never break a turn over the plan panel
+            pass
+
+        if room is not None:
+            segments = _settle_lead_media(segments)
+        if deferred_cards:
+            segments.extend(deferred_cards)
+            if live_on_token is not None:
+                live_on_token("\n\n" + "\n\n".join(deferred_cards))
         assembled = "\n\n".join(s for s in segments if s).strip()
         final_content = _place_media(assembled, forced_media) or final_content
         # Deferred teaching turns: the answer is fully built and every visual already
@@ -1190,14 +1536,22 @@ class Agent:
         # assistant row would poison this session's message history on reload
         # (providers reject content-less assistant turns).
         assistant_turn_id = None
-        if final_content.strip():
+        # A turn the user stopped and then rewound (edit / regenerate deleted its
+        # prompt while it wound down) must not write an orphan reply after the
+        # NEW prompt — that row would reappear on reload, out of order.
+        rewound = (exit_reason == "cancelled" and user_turn_id is not None
+                   and not self.db.turn_exists(session_id, user_turn_id))
+        if rewound:
+            logger.info("[turn] prompt %s was rewound while stopping — reply not saved",
+                        user_turn_id)
+        if final_content.strip() and not rewound:
             assistant_turn_id = self.db.add_turn(session_id, "assistant", final_content,
                                                  tools_used, meta=turn_meta)
         # Always-on learning: the turn enters Engram's write pipeline (background,
         # salience-gated — most turns extract nothing and cost nothing durable).
         # Untrusted senders never write memory — their salient turns are
         # quarantined for the owner's review instead (core.trust).
-        if self.engram is not None:
+        if self.engram is not None and not rewound:
             self.engram.writer.ingest_turn(user_input, final_content,
                                            source=f"chat:{session_id[:8]}",
                                            trusted=not untrusted)
@@ -1241,7 +1595,7 @@ class Agent:
         for tc in calls:
             logger.info("[tool] → %s %s (parallel)", tc.name, _short_args(tc.args))
             emit("tool_started", {"session_id": session_id, "tool": tc.name,
-                                  "args": tc.args, "parallel": True})
+                                  "args": tc.args, "parallel": True, "call_id": tc.id})
         with ThreadPoolExecutor(max_workers=min(_PARALLEL_WORKERS, len(calls)),
                                 thread_name_prefix="tool") as pool:
             def timed(name, args):
@@ -1358,6 +1712,21 @@ class Agent:
             logger.debug("[checkpoint] discard %s failed: %s", checkpoint_id, exc)
 
     # -- helpers -----------------------------------------------------------
+
+    def _room_plan(self, room_id: str, user_input: str, session_id: str, emit):
+        """Tick the room's behaviour tree (Learning Room or Projects)."""
+        if room_id == "interpres":
+            from namma_agent.core import learning_tree
+            return learning_tree.plan_doubt(text=user_input, session_id=session_id, db=self.db,
+                                            emit=emit)
+        if room_id in ("magister", "paedagogus"):
+            from namma_agent.core import learning_tree
+            return learning_tree.plan_turn(agent_id=room_id, text=user_input,
+                                           session_id=session_id, db=self.db,
+                                           registry=self.registry, emit=emit)
+        from namma_agent.core import coding_tree
+        return coding_tree.plan_turn(agent_id=room_id, text=user_input, session_id=session_id,
+                                     db=self.db, registry=self.registry, emit=emit)
 
     def _tool_defs_for(self, session_id: str,
                        provider: Optional[Provider] = None) -> list[dict]:
@@ -1534,7 +1903,7 @@ class Agent:
             self.db.log_audit(session_id, call.name, call.args, result.as_message_content(), result.ok)
             data = getattr(result, "data", None) or {}
             if result.ok and isinstance(data, dict):
-                md = (result.as_message_content().strip() if data.get("url")
+                md = (surface_media(result.as_message_content()) if data.get("url")
                       else (data.get("inline") or "").strip())
                 if md:
                     return md
@@ -1558,7 +1927,8 @@ class Agent:
     def _build_messages(self, user_input: str, session_id: str, chat_mode: bool = False,
                         exposed: Optional[set] = None,
                         provider: Optional[Provider] = None,
-                        tools_index: str = "", setup_mode: bool = False) -> list[dict]:
+                        tools_index: str = "", setup_mode: bool = False,
+                        room: Optional[dict] = None) -> list[dict]:
         # Chat mode is pure conversation: no skills catalog (no use_skill tool) and
         # no tool-routing/learning preamble noise. Engram's core memory + host block
         # still ride along (identity never needs a tool call).
@@ -1569,7 +1939,7 @@ class Agent:
         # caller doesn't pass it.
         def _has_tool(name: str) -> bool:
             return name in exposed if exposed is not None else name in self.registry
-        catalog = "" if (chat_mode or setup_mode) else (
+        catalog = "" if (chat_mode or setup_mode or room is not None) else (
             self.skills.catalog_text() if self.skills is not None else "")
         # Engram L1 + L5: core memory (who the user is) and the host model (what
         # machine this is) ride along on EVERY turn — chat mode included. That is
@@ -1578,6 +1948,7 @@ class Agent:
         system = self.persona.system_prompt(
             skills_catalog=catalog, chat_mode=chat_mode, memory_block=memory_block,
             about_block=self.about_block, tools_block=tools_index, setup_mode=setup_mode,
+            room_preamble=(room or {}).get("preamble", ""),
         )
         if setup_mode:
             # Live setup snapshot (what's configured + every preset and the secret
@@ -1591,7 +1962,7 @@ class Agent:
                     ctx = ""
                 if ctx:
                     system = f"{system}\n\n{ctx}"
-        scope = self._scope_block(session_id)
+        scope = self._scope_block(session_id, room=room)
         if scope:
             system = f"{system}\n\n{scope}"
         if self.engram is not None:
@@ -1707,7 +2078,7 @@ class Agent:
                              + ". If it still matters, send a corrected version.")
         return "<context>\n" + "\n\n".join(lines) + "\n</context>\n\n" + user_input
 
-    def _scope_block(self, session_id: str) -> str:
+    def _scope_block(self, session_id: str, room: Optional[dict] = None) -> str:
         """Project / Learning-Room context appended to the system prompt for a\n        scoped session. Project memory is *layered* on top of the global facts\n        (the user's identity stays available); casual chat history does not."""
         try:
             sess = self.db.get_session(session_id)
@@ -1731,17 +2102,24 @@ class Agent:
                 lines.append("This project has no saved memory yet.")
             lines.extend(self._project_documents_block(proj["id"]))
             lines.extend(self._project_history_block(proj["id"], session_id))
+            if room is not None:
+                # Faber / Mensor: the workspace, its git state and AGENTS.md.
+                from namma_agent.core.coding_tree import workspace_block
+                lines.extend(workspace_block(self.db, proj["id"]))
             lines.append(
                 "Stay strictly within this project's context. When you learn a "
                 "durable detail about it (a decision, requirement, name, preference, "
                 "or fact), save it with `remember_project_note` so it is never "
                 "forgotten. Do not mix in unrelated casual tasks.")
             return "\n".join(lines)
+        if (sess.get("kind") or "") == "doubt":
+            from namma_agent.core.learning_tree import doubt_block
+            return doubt_block(self.db, session_id)
         if (sess.get("kind") or "") == "learning":
             from namma_agent.core.learning import learning_block, topic_for_session
             topic = topic_for_session(self.db, session_id)
             if topic:
-                return learning_block(self.db, topic, session_id)
+                return learning_block(self.db, topic, session_id, contract=room is None)
         return ""
 
     def _project_documents_block(self, project_id: str) -> list[str]:

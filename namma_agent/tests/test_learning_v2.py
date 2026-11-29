@@ -79,6 +79,7 @@ def test_dangling_visual_is_repaired_with_render(db, topic, monkeypatch):
             "title": "List", "code": "flowchart LR\n    A --> B"})]),
     ]
     agent = Agent(Scripted(responses), reg, db, load_persona())
+    agent.rooms_enabled = False
     result = agent.process_turn("[quiz answer] correct — continue", session_id=sid)
 
     assert "render_diagram" in result.tools_used
@@ -115,7 +116,11 @@ def _agent_with_media(db, responses):
     reg = ToolRegistry()
     register_learning_tools(reg, db)
     register_media(reg)
-    return Agent(Scripted(responses), reg, db, load_persona()), reg
+    agent = Agent(Scripted(responses), reg, db, load_persona())
+    # These tests cover the legacy (non-room) teaching guard. Locked rooms never
+    # force a picture (Phase 12 round 4) — see test_learning_room.py.
+    agent.rooms_enabled = False
+    return agent, reg
 
 
 def test_teaching_turn_without_cue_still_forces_a_visual(db, topic, monkeypatch):
@@ -214,10 +219,10 @@ def test_forced_visual_lands_at_phantom_slot_not_end(db, topic, monkeypatch):
     assert lead < img < tail                             # placed IN the slot, not at the end
 
 
-def test_teaching_turn_streams_image_in_place_after_render(db, topic, monkeypatch):
-    """A teaching turn DEFERS streaming: the answer is generated and its visual rendered
-    first, then replayed through the token stream — so the image appears in the live
-    stream in place (between lead-in and closing line), never tacked on at the end."""
+def test_teaching_turn_streams_live_and_places_the_image_in_its_slot(db, topic, monkeypatch):
+    """Phase 12 (owner request: the same chat UI as normal chats): a lesson streams
+    LIVE — no deferred, typed-out replay — and the forced visual still lands IN the
+    slot the model meant (between lead-in and closing line) in the final reply."""
     import namma_agent.tools.learning_media as lm
     from namma_agent.core.providers.base import LLMResponse, ToolCall
     monkeypatch.setattr(lm, "_render_via_ink", lambda code: (_fake_png(), ""))
@@ -230,15 +235,12 @@ def test_teaching_turn_streams_image_in_place_after_render(db, topic, monkeypatc
     ]
     agent, _ = _agent_with_media(db, responses)
     chunks = []
-    agent.process_turn("teach me", session_id=sid, on_token=chunks.append)
+    result = agent.process_turn("teach me", session_id=sid, on_token=chunks.append)
 
     streamed = "".join(chunks)
-    # The image was part of the LIVE stream (replay), not only the final content …
-    assert "/api/media/diagrams/" in streamed
-    # … and it streamed IN PLACE: after the lead-in, before the closing line.
-    assert streamed.index("Lead in.") < streamed.index("/api/media/diagrams/") \
-        < streamed.index("Closing line.")
     assert "ph.png" not in streamed                      # the phantom never streamed
+    final = result.content
+    assert final.index("Lead in.") < final.index("/api/media/diagrams/") < final.index("Closing line.")
 
 
 # ── path chat vs module contract ────────────────────────────────────────────

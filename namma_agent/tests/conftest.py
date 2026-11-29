@@ -27,3 +27,11 @@ def _isolated_user_config(tmp_path_factory, monkeypatch):
     path = tmp_path_factory.mktemp("user_config") / "user_config.yaml"
     monkeypatch.setenv("NAMMA_USER_CONFIG", str(path))
     yield path
+
+
+@pytest.fixture(autouse=True)
+def _offline_mcp_registry(monkeypatch):
+    """The setup planner looks servers up in the official MCP Registry; tests
+    never touch the network (a test that wants hits patches it itself)."""
+    from namma_agent.core import setup_tree
+    monkeypatch.setattr(setup_tree, "REGISTRY_SEARCH", lambda *a, **k: [])

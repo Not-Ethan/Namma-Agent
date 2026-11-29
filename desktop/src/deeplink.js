@@ -4,6 +4,7 @@
 //   namma://new  | namma://chat/new → start a new chat
 //   namma://settings/notifications → /settings/notifications
 //   namma://projects/<id>, namma://learning/<id>, namma://memory, namma://projects
+//   namma://pair?url=<agent>&code=<code> → the connect page, pre-filled (Phase 8)
 //
 // Anything else is ignored: a link from a web page must never be able to steer
 // the app somewhere unexpected, so only these routes and a strict charset pass.
@@ -21,6 +22,13 @@ function parseDeepLink(raw) {
   const route = `/${[url.hostname, url.pathname.replace(/^\/+/, "")].filter(Boolean).join("/")}`
     .replace(/\/+$/, "") || "/";
   if (route.includes("..")) return null;
+  if (route === "/pair") {
+    // Only http(s) agent addresses and a code-shaped value are passed on.
+    const target = url.searchParams.get("url") || "";
+    const code = (url.searchParams.get("code") || "").replace(/[^A-Za-z0-9-]/g, "").slice(0, 12);
+    if (!/^https?:\/\/[^\s"'<>]+$/i.test(target) || !code) return null;
+    return { type: "pair", url: target, code };
+  }
   if (route === "/") return { type: "show" };
   if (route === "/new" || route === "/chat/new") return { type: "new-chat" };
   if (ROUTES.test(route)) return { type: "navigate", route };

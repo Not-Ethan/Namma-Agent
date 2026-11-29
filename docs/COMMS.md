@@ -32,8 +32,9 @@ in the project's `.env` file (the environment-variable name for each field is sh
   "send a test notification."
 - **Two-way (inbound)** also requires starting the **Gateway** (Settings → Messaging →
   **Start**). Telegram, Signal, the **Discord bot**, and **Slack Socket Mode** all dial
-  *out*, so they work fully locally — no public URL. Only the Slack **webhook** path and
-  WhatsApp need your server reachable from the internet (see
+  *out*, so they work fully locally — no public URL, and so does WhatsApp's **Link my
+  phone** option. Only the Slack **webhook** path and the WhatsApp **Cloud API** need your
+  server reachable from the internet (see
   [Exposing your server](#exposing-your-server-for-sl--whatsapp-inbound)).
 - **A webhook is send-only.** Discord/Slack *incoming webhooks* can post notifications but
   can never *receive* a message — that's why two-way Discord needs a **bot** and local
@@ -81,8 +82,11 @@ If you make a webhook channel reachable from the internet, leave its trust at
 
    → paste the number into **Chat id** (`NAMMA_TELEGRAM_CHAT_ID`).
 
-With both set, your assistant sends notifications **and** you can chat with it from your
-phone (commands like `/new`, `/mode`, `/model` work in-chat).
+With both set, your assistant sends notifications **and** you can use it from your phone:
+chats, Projects, Learning Room lessons with tap-to-answer questions, personas, memory,
+routines and device pairing. **The full guide is [TELEGRAM.md](TELEGRAM.md).** The other
+chat channels (Signal, Discord, Slack, WhatsApp) understand the same commands, with
+numbered lists instead of buttons.
 
 ---
 
@@ -144,61 +148,78 @@ public URL needed).
 
 ## WhatsApp
 
-WhatsApp has **two backends**, chosen by **Backend** (`NAMMA_WHATSAPP_MODE`) in
-Settings → Messaging:
+Settings → Messaging → **WhatsApp** offers two ways to connect. Pick one with the
+two cards at the top of the panel (`NAMMA_WHATSAPP_MODE`); you can switch at any
+time and the change applies at once.
 
-| Backend | `NAMMA_WHATSAPP_MODE` | What it is | Public URL? | Restrictions |
+| Option | `NAMMA_WHATSAPP_MODE` | What it is | Public URL? | Restrictions |
 |---------|-----------------------|-----------|-------------|--------------|
-| **Cloud API** (default) | `cloud` | Official Meta Business API | Yes, for inbound | Free-form text only inside the 24-hour window; otherwise pre-approved templates |
-| **QR link** | `qr` | Your own number, linked by scanning a QR (WhatsApp Web protocol, via `neonize`) | No — dials out | None (messages first, replies freely) |
+| **Link my phone** | `qr` | Your own number, linked like WhatsApp Web (QR or pairing code, via `neonize`) | No, it dials out | None: it can message first and reply freely |
+| **Business Cloud API** (default) | `cloud` | Meta's official API with a business number | Yes, for replies | Free-form text only inside the 24-hour window; otherwise templates |
 
-> ⚠️ **QR mode is unofficial.** It drives a multi-device session the same way
+> ⚠️ **Link my phone is unofficial.** It drives a multi-device session the way
 > WhatsApp Web does, which is **against WhatsApp's Terms of Service** and can get a
-> number **banned**. It's the best fit for a self-hosted personal assistant on
-> *your own* number — but that risk is yours. Prefer the Cloud API if you need an
-> official, supported integration.
+> number **restricted**. It suits a personal assistant on *your own* number, but
+> that risk is yours. Use the Cloud API for an official integration.
 
-### QR link (personal number)
+### Link my phone (QR or pairing code)
 
-1. `pip install neonize` (ships the whatsmeow session engine).
-2. Settings → Messaging → **WhatsApp → Backend: qr**. Set **Your number**
-   (`NAMMA_WHATSAPP_TO`) to your WhatsApp number in **E.164 digits** (e.g.
-   `919876543210`). Save.
-3. **Start** the gateway (top of the Messaging tab) — this opens the WhatsApp
-   session. A **QR code** appears in the WhatsApp panel.
-4. On your phone: **WhatsApp → Settings → Linked Devices → Link a device**, and
-   scan it. Once linked, the panel shows ✅ and the session persists in
-   `~/.namma_agent/whatsapp_qr.sqlite3` (scan once; it reconnects on its own).
+Needs `neonize` 0.12.4 or newer (bundled with the desktop app; `pip install -U
+neonize` elsewhere). Older versions carry a WhatsApp client that WhatsApp rejects
+("Client outdated", error 405), so no QR ever appeared; the panel now warns about
+an outdated library.
 
-Inbound is scoped to `NAMMA_WHATSAPP_TO` so only *you* can drive the agent; leave
-it empty to accept DMs from anyone (personal boxes only). Group messages are ignored.
+1. Settings → Messaging → WhatsApp → **Link my phone** → **Link with QR**. The
+   session opens straight away; you don't need to start the gateway first.
+2. On your phone: **WhatsApp → Settings → Linked devices → Link a device**, and
+   scan the code. It refreshes every 20 to 60 seconds; the panel shows the
+   countdown. If nobody scans in time the panel says so and offers **Show a new QR**.
+   - Can't scan? **Use a pairing code**: enter your number with the country code,
+     then on the phone choose **Link with phone number instead** and type the
+     8-character code shown in the panel.
+3. The panel shows **Linked as +<your number>**. Press **Send test message**.
+4. **Who can chat with the assistant:** *Only me* (the default) means your own
+   "Message yourself" chat drives the assistant and receives notifications. Choose
+   *Another number* to use a different chat (`NAMMA_WHATSAPP_TO`, E.164 digits).
+   Everyone else, and every group, is ignored.
 
-### Cloud API (Meta)
+Linking also starts the messaging gateway, so replies work as soon as the link
+completes. The session persists in `~/.namma_agent/whatsapp_qr.sqlite3` (the app's
+data folder in the desktop app) and reconnects on its own. **Unlink** logs the
+device out of your phone and deletes the session.
 
-**Fields:** Access token (`NAMMA_WHATSAPP_TOKEN`), Phone number id
-(`NAMMA_WHATSAPP_PHONE_ID`), Recipient (`NAMMA_WHATSAPP_TO`),
-*(optional, for two-way)* Verify token (`NAMMA_WHATSAPP_VERIFY_TOKEN`)
+Every state is explicit in the panel, with the one action that moves it forward:
+connecting, waiting for a scan, code expired, pairing, linked, reconnecting,
+unlinked from the phone, or an error (outdated client, a temporary ban, another
+copy of the app holding the session, no internet) with a plain-language fix.
 
-Uses the **WhatsApp Cloud API** from Meta.
+### Business Cloud API (Meta)
+
+**Fields:** Access token (`NAMMA_WHATSAPP_TOKEN`), Phone-number ID
+(`NAMMA_WHATSAPP_PHONE_ID`), Your number (`NAMMA_WHATSAPP_TO`); for replies,
+Verify token (`NAMMA_WHATSAPP_VERIFY_TOKEN`) and, recommended, App secret
+(`NAMMA_WHATSAPP_APP_SECRET`). Secrets are stored in the vault.
 
 1. At **[developers.facebook.com](https://developers.facebook.com/)** → **My Apps** →
    **Create App** → add the **WhatsApp** product.
-2. Open **WhatsApp → API Setup**:
-   - Copy the **Temporary access token** → **Access token** (`NAMMA_WHATSAPP_TOKEN`).
-     For long-term use, generate a permanent token via a **System User** in Business
-     Settings (the temporary one expires in ~24h).
-   - Copy the **Phone number ID** (the sender) → **Phone number id**
-     (`NAMMA_WHATSAPP_PHONE_ID`). Until you register your own number, Meta provides a test
-     sender number.
-3. **Recipient** — your phone number in **E.164 digits only**, e.g. `919876543210`
-   (no `+`, no spaces) → **Recipient** (`NAMMA_WHATSAPP_TO`). Add it to the allowed
-   recipients in the API Setup page first, or messages won't deliver.
-4. **For two-way replies:**
-   - Choose any string as your **verify token** and put the same value in **Verify token**
-     (`NAMMA_WHATSAPP_VERIFY_TOKEN`).
-   - In the app's **Configuration → Webhooks**, set the callback URL to
-     `https://<your-public-host>/webhooks/whatsapp` and the verify token to the same
-     string. Subscribe to `messages`. Inbound requires a publicly reachable server.
+2. **WhatsApp → API Setup**: copy the access token (create a **System User** token in
+   Business settings for a permanent one; the temporary token expires in about 24
+   hours) and the **Phone number ID** (the long numeric ID, not the number). Add your
+   own number to the test recipient list.
+3. Paste them into the panel's **1 · Credentials** and press **Verify with Meta**.
+   It shows the business number and verified name, or Meta's error with the fix
+   (expired token, wrong phone-number ID, recipient not allowed, …).
+4. **2 · Replies (webhook):** Meta must reach the app over public HTTPS. Copy the
+   callback URL from the panel (behind a tunnel or reverse proxy, use its public
+   address), press **Generate** for a verify token, and enter both in the Meta app
+   under **WhatsApp → Configuration**. Subscribe to `messages`. The handshake works
+   even before the gateway starts. With an **App secret** set, every webhook
+   request must carry Meta's `X-Hub-Signature-256`.
+5. **3 · Test:** **Send test message**. Outside the 24-hour window Meta only allows
+   templates, so the test falls back to the `hello_world` template every new app has.
+
+Only messages **from** `NAMMA_WHATSAPP_TO` drive the assistant; anyone else who
+messages the business number is ignored.
 
 ---
 
@@ -267,6 +288,7 @@ the gateway is running.
 | Phone number id           | `NAMMA_WHATSAPP_PHONE_ID`     | WhatsApp | out + in (cloud) |
 | Recipient / your number   | `NAMMA_WHATSAPP_TO`           | WhatsApp | out + in scope |
 | Verify token              | `NAMMA_WHATSAPP_VERIFY_TOKEN` | WhatsApp | inbound (cloud) |
+| App secret                | `NAMMA_WHATSAPP_APP_SECRET`   | WhatsApp | webhook signature (cloud) |
 | Webhook URL               | `NAMMA_DISCORD_WEBHOOK_URL`   | Discord  | outbound     |
 | Bot token                 | `NAMMA_DISCORD_BOT_TOKEN`     | Discord  | inbound (two-way) |
 | Channel id                | `NAMMA_DISCORD_CHANNEL_ID`    | Discord  | inbound (optional) |

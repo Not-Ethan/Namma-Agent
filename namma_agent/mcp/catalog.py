@@ -5,9 +5,13 @@ in (folders, a repo path, GitHub toolsets …) and ``secrets`` that go to the
 vault and are referenced as ``${ENV_NAME}`` — never written into the config.
 :func:`build_from_preset` turns a preset + answers into a validated server entry.
 
-This is deliberately a short, curated list (the old "marketplace" decline still
-stands for an open ecosystem); anything else installs from a URL or a pasted
-config via :func:`fetch_config` / :mod:`namma_agent.mcp.config`.
+2026-11-27: widened to the servers Hermes Agent, Claude Code and Codex users
+reach for most (docs, search, code hosting, databases, cloud, browsers,
+productivity). Presets beyond the original eleven are declarative: a ``spec``
+with ``url`` + ``headers`` (remote) or ``command`` + ``env`` (local); ``{param}``
+in a string is replaced by that param and ``${SECRET}`` stays a vault reference.
+Anything not listed is still set up from the official MCP Registry, a URL, or a
+pasted config (setup mode finds it; see core/setup_tree.py).
 """
 from __future__ import annotations
 
@@ -89,6 +93,149 @@ PRESETS: list[dict] = [
      "params": [], "secrets": []},
 ]
 
+
+def _sec(env: str, label: str, url: str, required: bool = True, help_: str = "") -> dict:
+    return {"env": env, "label": label, "url": url, "required": required, **({"help": help_} if help_ else {})}
+
+
+#: Declarative presets (2026-11-27). Remote servers with no key first, then keyed
+#: remote ones, then local packages. OAuth-only endpoints are left out (the MCP
+#: client signs in with headers, not browser OAuth) in favour of their token-based
+#: local servers.
+SPEC_PRESETS: list[dict] = [
+    # ── docs & knowledge (remote, no key) ──
+    {"id": "deepwiki", "title": "DeepWiki", "category": "docs", "runtime": "http",
+     "description": "Ask questions about any public GitHub repository's code and docs.",
+     "params": [], "secrets": [], "spec": {"url": "https://mcp.deepwiki.com/mcp"}},
+    {"id": "microsoft-learn", "title": "Microsoft Learn docs", "category": "docs", "runtime": "http",
+     "description": "Search and read official Microsoft and Azure documentation.",
+     "params": [], "secrets": [], "spec": {"url": "https://learn.microsoft.com/api/mcp"}},
+    {"id": "cloudflare-docs", "title": "Cloudflare docs", "category": "docs", "runtime": "http",
+     "description": "Search Cloudflare's developer documentation.",
+     "params": [], "secrets": [], "spec": {"url": "https://docs.mcp.cloudflare.com/mcp"}},
+    {"id": "aws-docs", "title": "AWS documentation", "category": "docs", "runtime": "uvx",
+     "description": "Search and read AWS documentation (AWS Labs server).",
+     "params": [], "secrets": [], "spec": {"command": ["uvx", "awslabs.aws-documentation-mcp-server@latest"]}},
+    {"id": "huggingface", "title": "Hugging Face", "category": "docs", "runtime": "http",
+     "description": "Search models, datasets, Spaces and papers on the Hugging Face Hub.",
+     "params": [], "secrets": [_sec("HF_TOKEN", "Hugging Face token (optional)",
+                                    "https://huggingface.co/settings/tokens", False,
+                                    "Works without a token; a token raises limits and reaches private repos.")],
+     "spec": {"url": "https://huggingface.co/mcp", "headers": {"Authorization": "Bearer ${HF_TOKEN}"}}},
+    # ── web search & scraping ──
+    {"id": "brave-search", "title": "Brave Search", "category": "web", "runtime": "npx",
+     "description": "Web, news and image search through the Brave Search API.",
+     "params": [], "secrets": [_sec("BRAVE_API_KEY", "Brave Search API key", "https://brave.com/search/api/")],
+     "spec": {"command": ["npx", "-y", "@brave/brave-search-mcp-server"], "env": {"BRAVE_API_KEY": "${BRAVE_API_KEY}"}}},
+    {"id": "exa", "title": "Exa search", "category": "web", "runtime": "npx",
+     "description": "Neural web search, code search and page contents through Exa.",
+     "params": [], "secrets": [_sec("EXA_API_KEY", "Exa API key", "https://dashboard.exa.ai/api-keys")],
+     "spec": {"command": ["npx", "-y", "exa-mcp-server"], "env": {"EXA_API_KEY": "${EXA_API_KEY}"}}},
+    {"id": "tavily", "title": "Tavily search", "category": "web", "runtime": "npx",
+     "description": "Search, extract and crawl the web through Tavily.",
+     "params": [], "secrets": [_sec("TAVILY_API_KEY", "Tavily API key", "https://app.tavily.com/home")],
+     "spec": {"command": ["npx", "-y", "tavily-mcp@latest"], "env": {"TAVILY_API_KEY": "${TAVILY_API_KEY}"}}},
+    {"id": "firecrawl", "title": "Firecrawl", "category": "web", "runtime": "npx",
+     "description": "Scrape, crawl and extract structured data from websites.",
+     "params": [], "secrets": [_sec("FIRECRAWL_API_KEY", "Firecrawl API key", "https://www.firecrawl.dev/app/api-keys")],
+     "spec": {"command": ["npx", "-y", "firecrawl-mcp"], "env": {"FIRECRAWL_API_KEY": "${FIRECRAWL_API_KEY}"}}},
+    {"id": "chrome-devtools", "title": "Chrome DevTools", "category": "web", "runtime": "npx",
+     "description": "Drive and inspect a real Chrome: performance traces, network, console, DOM.",
+     "params": [], "secrets": [], "spec": {"command": ["npx", "-y", "chrome-devtools-mcp@latest"], "connect_timeout": 180}},
+    # ── code & dev platforms ──
+    {"id": "sentry", "title": "Sentry", "category": "code", "runtime": "npx",
+     "description": "Look up Sentry issues, events and releases.",
+     "params": [], "secrets": [_sec("SENTRY_ACCESS_TOKEN", "Sentry user auth token",
+                                    "https://sentry.io/settings/account/api/auth-tokens/")],
+     "spec": {"command": ["npx", "-y", "@sentry/mcp-server@latest"], "env": {"SENTRY_ACCESS_TOKEN": "${SENTRY_ACCESS_TOKEN}"}}},
+    {"id": "supabase", "title": "Supabase", "category": "data", "runtime": "npx",
+     "description": "Manage Supabase projects: tables, SQL, logs, edge functions (read-only by default).",
+     "params": [], "secrets": [_sec("SUPABASE_ACCESS_TOKEN", "Supabase personal access token",
+                                    "https://supabase.com/dashboard/account/tokens")],
+     "spec": {"command": ["npx", "-y", "@supabase/mcp-server-supabase@latest", "--read-only"],
+              "env": {"SUPABASE_ACCESS_TOKEN": "${SUPABASE_ACCESS_TOKEN}"}}},
+    {"id": "stripe", "title": "Stripe", "category": "productivity", "runtime": "http",
+     "description": "Query and manage Stripe customers, payments and products (use a restricted key).",
+     "params": [], "secrets": [_sec("STRIPE_SECRET_KEY", "Stripe restricted API key",
+                                    "https://dashboard.stripe.com/apikeys",
+                                    help_="Create a restricted key with only the access you want the assistant to have.")],
+     "spec": {"url": "https://mcp.stripe.com", "headers": {"Authorization": "Bearer ${STRIPE_SECRET_KEY}"}}},
+    {"id": "figma", "title": "Figma (desktop app)", "category": "code", "runtime": "http",
+     "description": "Design context from the Figma desktop app's Dev Mode server (enable it in Figma first).",
+     "params": [], "secrets": [], "spec": {"url": "http://127.0.0.1:3845/mcp"}},
+    # ── data ──
+    {"id": "postgres", "title": "PostgreSQL", "category": "data", "runtime": "uvx",
+     "description": "Explore schemas, run read-only SQL and get index advice (Postgres MCP Pro).",
+     "params": [], "secrets": [_sec("DATABASE_URI", "PostgreSQL connection URI",
+                                    "https://www.postgresql.org/docs/current/libpq-connect.html#LIBPQ-CONNSTRING",
+                                    help_="postgresql://user:password@host:5432/dbname")],
+     "spec": {"command": ["uvx", "postgres-mcp", "--access-mode=restricted"], "env": {"DATABASE_URI": "${DATABASE_URI}"}}},
+    {"id": "mongodb", "title": "MongoDB", "category": "data", "runtime": "npx",
+     "description": "Query MongoDB and Atlas databases (read-only by default).",
+     "params": [], "secrets": [_sec("MDB_MCP_CONNECTION_STRING", "MongoDB connection string",
+                                    "https://www.mongodb.com/docs/manual/reference/connection-string/")],
+     "spec": {"command": ["npx", "-y", "mongodb-mcp-server@latest", "--readOnly"],
+              "env": {"MDB_MCP_CONNECTION_STRING": "${MDB_MCP_CONNECTION_STRING}"}}},
+    {"id": "airtable", "title": "Airtable", "category": "data", "runtime": "npx",
+     "description": "Read and write Airtable bases, tables and records.",
+     "params": [], "secrets": [_sec("AIRTABLE_API_KEY", "Airtable personal access token",
+                                    "https://airtable.com/create/tokens")],
+     "spec": {"command": ["npx", "-y", "airtable-mcp-server"], "env": {"AIRTABLE_API_KEY": "${AIRTABLE_API_KEY}"}}},
+    # ── productivity ──
+    {"id": "notion", "title": "Notion", "category": "productivity", "runtime": "npx",
+     "description": "Search, read and edit Notion pages and databases shared with your integration.",
+     "params": [], "secrets": [_sec("NOTION_TOKEN", "Notion integration secret",
+                                    "https://www.notion.so/profile/integrations",
+                                    help_="Create an internal integration, then share the pages it may use with it.")],
+     "spec": {"command": ["npx", "-y", "@notionhq/notion-mcp-server"], "env": {"NOTION_TOKEN": "${NOTION_TOKEN}"}}},
+    {"id": "memory", "title": "Knowledge-graph memory", "category": "utility", "runtime": "npx",
+     "description": "A simple persistent knowledge graph (the reference memory server).",
+     "params": [], "secrets": [], "spec": {"command": ["npx", "-y", "@modelcontextprotocol/server-memory"]}},
+    {"id": "markitdown", "title": "MarkItDown", "category": "files", "runtime": "uvx",
+     "description": "Convert PDFs, Office files, images and web pages to Markdown (Microsoft).",
+     "params": [], "secrets": [], "spec": {"command": ["uvx", "markitdown-mcp"]}},
+    # ── cloud & devops ──
+    {"id": "kubernetes", "title": "Kubernetes", "category": "devops", "runtime": "npx",
+     "description": "Inspect and manage Kubernetes / OpenShift resources with your kubeconfig (read-only).",
+     "params": [], "secrets": [], "spec": {"command": ["npx", "-y", "kubernetes-mcp-server@latest", "--read-only"]}},
+    {"id": "terraform", "title": "Terraform", "category": "devops", "runtime": "docker",
+     "description": "Terraform Registry providers, modules and docs (HashiCorp server).",
+     "params": [], "secrets": [], "spec": {"command": ["docker", "run", "-i", "--rm", "hashicorp/terraform-mcp-server"],
+                                           "connect_timeout": 180}},
+]
+
+
+def _fill(value: Any, params: dict) -> Any:
+    """``{param}`` → its value inside a spec (strings, lists, dicts)."""
+    if isinstance(value, str):
+        return re.sub(r"\{(\w+)\}", lambda m: str(params.get(m.group(1), m.group(0))), value)
+    if isinstance(value, list):
+        return [_fill(v, params) for v in value]
+    if isinstance(value, dict):
+        return {k: _fill(v, params) for k, v in value.items()}
+    return value
+
+
+def _spec_entry(spec: dict, params: dict, optional: frozenset = frozenset()) -> dict:
+    entry = _fill(json.loads(json.dumps(spec)), params)
+    if entry.get("url"):
+        entry["transport"] = "http"
+        # A header that only carries an OPTIONAL key that isn't saved is dropped
+        # (no "Bearer " with nothing after it); required keys always stay.
+        headers = {}
+        for k, v in (entry.get("headers") or {}).items():
+            names = re.findall(r"\$\{(\w+)\}", v)
+            if names and all(n in optional and not os.environ.get(n) for n in names):
+                continue
+            headers[k] = v
+        if headers:
+            entry["headers"] = headers
+        else:
+            entry.pop("headers", None)
+    return entry
+
+
+PRESETS.extend(SPEC_PRESETS)
 _BY_ID = {p["id"]: p for p in PRESETS}
 
 
@@ -125,7 +272,10 @@ def build_from_preset(preset_id: str, params: dict | None = None, name: str = ""
                                 "message": f"{p['label']} is required"}]}
     read_only = bool(params.get("read_only", True))
     entry: dict = {"name": name or preset_id, "preset": preset_id}
-    if preset_id == "filesystem":
+    if preset.get("spec"):
+        optional = frozenset(x["env"] for x in preset.get("secrets") or [] if not x.get("required", True))
+        entry.update(_spec_entry(preset["spec"], params, optional))
+    elif preset_id == "filesystem":
         entry["command"] = ["npx", "-y", "@modelcontextprotocol/server-filesystem",
                             *_paths(params.get("folders"))]
     elif preset_id == "git":

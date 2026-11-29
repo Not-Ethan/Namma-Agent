@@ -310,3 +310,24 @@ def test_service_add_remove_and_refuse_invalid(fake_cmd):
     assert gone["ok"] and svc.registry.get("mcp_fake_echo") is None
     assert svc.config["mcp"]["servers"] == []
     assert svc.mcp_catalog()["presets"]
+
+
+def test_catalogue_is_wide_and_every_preset_builds(monkeypatch):
+    """2026-11-27: the catalogue covers what Hermes, Claude Code and Codex users
+    reach for. Every preset builds a valid entry; optional keys don't leave an
+    empty auth header, required ones always keep theirs."""
+    from namma_agent.mcp import catalog as cat
+    ids = {p["id"] for p in cat.catalog()}
+    assert len(ids) >= 30
+    assert {"deepwiki", "notion", "sentry", "supabase", "brave-search", "postgres", "chrome-devtools"} <= ids
+    for p in cat.catalog():
+        r = cat.build_from_preset(p["id"], {"folders": ["C:/x"], "repository": "C:/x", "db_path": "C:/x.db"})
+        assert r["ok"], (p["id"], r["errors"])
+    monkeypatch.delenv("HF_TOKEN", raising=False)
+    monkeypatch.delenv("STRIPE_SECRET_KEY", raising=False)
+    assert "headers" not in cat.build_from_preset("huggingface")["servers"][0]
+    assert cat.build_from_preset("stripe")["servers"][0]["headers"]["Authorization"] == "Bearer ${STRIPE_SECRET_KEY}"
+    monkeypatch.setenv("HF_TOKEN", "x")
+    assert cat.build_from_preset("huggingface")["servers"][0]["headers"]["Authorization"] == "Bearer ${HF_TOKEN}"
+    deepwiki = cat.build_from_preset("deepwiki")["servers"][0]
+    assert deepwiki["url"] == "https://mcp.deepwiki.com/mcp" and deepwiki["transport"] == "http"

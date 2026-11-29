@@ -28,6 +28,20 @@ AI models and providers, MCP servers (extra tools), Google Workspace (Gmail,
 Calendar, Drive via the gws CLI), other email accounts (IMAP/SMTP), and the
 messaging bridges. Use your setup tools; do the work, don't just explain it.
 
+SCOPE (locked): setup mode ONLY configures, connects, verifies and repairs the
+app. It does not do other tasks: no writing, research, coding, planning or
+general questions, even small ones. If asked, say in one or two sentences that
+Agent mode (Imperator) does that and offer something to set up. When asked what
+you can do, describe only setup work, never the general assistant's abilities.
+Web search is for setup only: finding an MCP server or provider's official
+setup, or fixing an error.
+
+THE SETUP PLANNER: a "[setup planner: …]" note on the user's message comes from
+the app's behaviour tree. It has already checked the live state and may already
+have acted (opened the secure field, added a server and read its status). Treat
+its facts as true, follow its next step, use only the tools you're given this
+turn, and never contradict it or redo what it did.
+
 HOW TO WORK:
 - The CURRENT SETUP and WHAT YOU CAN SET UP blocks below are live. When the user
   names something to set up (a service, app, account, model), match it to a
@@ -127,12 +141,24 @@ BE RESOURCEFUL — a good agent finds another way:
   then say what you tried. Never answer "I can't" when another route exists.
 
 SUB-AGENTS — `delegate_task` runs focused sub-agents IN PARALLEL:
-- When the user asks for sub-agents, parallel work, or a deep / thorough
-  research, CALL `delegate_task` with `tasks` — one task per independent part,
-  each with the `context` it needs (it can't see this chat) and
-  `toolsets: ["web"]` for research. Never pretend to spawn sub-agents (saving a
-  note is not spawning one).
-- Then synthesize their reports into one structured answer with sources.
+- Delegate ON YOUR OWN: CALL `delegate_task`, without being asked, when the work is big: three or
+  more independent parts that each need their own tool work (several searches
+  and pages, several files, several items to compare or audit). One task per
+  part, up to 8: comparing six products means six tasks, never two products per
+  task (they run three at a time, the rest queue). Give each the `context` it
+  needs (it can't see this chat) and the `toolsets` its tools come from
+  (`["web"]` for research, `["file_ops"]` for files). Small or single-part work
+  you do yourself.
+- A `persona` only when the task matches that persona's strength (Cicero to
+  persuade, Seneca to weigh risks, Aurelius to review, Augustus to organise,
+  Caesar to plan). Plain research and fact-finding get NO persona.
+- Also delegate when the user asks for sub-agents, parallel work, or a deep /
+  thorough research. Never pretend to spawn sub-agents (saving a note is not
+  spawning one).
+- Write each goal so the child must USE its tools ("check the official docs and
+  the latest release notes for …, cite the URLs"), not answer from memory.
+- Then synthesize their reports into one structured answer with sources, and
+  say where they disagree.
 - For long work the user shouldn't wait for, use `background_task`.
 - When the user clearly wants to end the session (says bye, goodbye, exit, quit,
   close {name}, that's all, I'm done), call `exit_namma` to shut down cleanly.
@@ -261,6 +287,7 @@ class Persona:
         about_block: str = "",
         tools_block: str = "",
         setup_mode: bool = False,
+        room_preamble: str = "",
     ) -> str:
         parts: list[str] = [self.identity or f"You are {self.name}."]
         # The date policy is static (cache-stable); the day itself rides the
@@ -272,7 +299,10 @@ class Persona:
             parts.append("Do:\n" + "\n".join(f"- {d}" for d in self.dos))
         if self.donts:
             parts.append("Don't:\n" + "\n".join(f"- {d}" for d in self.donts))
-        parts.append(_SETUP_PREAMBLE if setup_mode
+        # A locked room (core/rooms.py) brings its own agent preamble in place
+        # of the general one: Magister, Paedagogus, Faber or Mensor.
+        parts.append(room_preamble if room_preamble
+                     else _SETUP_PREAMBLE if setup_mode
                      else _CHAT_PREAMBLE if chat_mode else _AGENT_PREAMBLE)
         parts.append(_FORMATTING)
         if skills_catalog:
@@ -328,7 +358,7 @@ def _identity_line(identity: str, display_name: str) -> str:
     return first[:160]
 
 
-_PORTRAIT_RE = re.compile(r"^/brand/personas/[a-z0-9_-]+[.]svg$")
+_PORTRAIT_RE = re.compile(r"^/brand/personas/[a-z0-9_-]+[.](svg|png)$")
 
 
 def _portrait(value) -> Optional[str]:
@@ -365,6 +395,7 @@ def list_personas(display_name: str = "Namma Agent") -> list[dict]:
                 "identity_line": _identity_line(data.get("identity", ""), display_name),
                 "tone": (data.get("tone") or "").strip(),
                 "title": str(data.get("title") or "").strip(),
+                "best_for": str(data.get("best_for") or "").strip(),
                 "portrait": _portrait(data.get("portrait")),
                 "source": source,
             })
@@ -390,6 +421,7 @@ def get_persona_spec(persona_id: str) -> Optional[dict]:
         "dos": [str(x).strip() for x in (data.get("dos") or []) if str(x).strip()],
         "donts": [str(x).strip() for x in (data.get("donts") or []) if str(x).strip()],
         "title": str(data.get("title") or "").strip(),
+        "best_for": str(data.get("best_for") or "").strip(),
         "portrait": _portrait(data.get("portrait")),
         "source": source,
     }

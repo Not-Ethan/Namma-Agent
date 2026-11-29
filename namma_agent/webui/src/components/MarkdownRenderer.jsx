@@ -8,10 +8,15 @@ import SimulationCard from "./SimulationCard.jsx";
 import { ChartBlock, MermaidBlock, VisualBlock } from "./Visuals.jsx";
 import A2uiBlock from "./A2uiBlock.jsx";
 import { SecretCard } from "./SetupUI.jsx";
+import QuestionCard from "./rooms/QuestionCard.jsx";
+import { CheatsheetBlock, FlashcardsBlock } from "./rooms/StudyBlocks.jsx";
 
 // Fenced languages rendered as visuals instead of code (Phase 4).
 // ```secret is the setup agent's secure key field (Phase 5).
-const VISUAL_LANGS = new Set(["mermaid", "chart", "visual", "a2ui", "secret"]);
+// ```question / ```flashcards / ```cheatsheet are the Learning Room's artifacts
+// (Phase 12): a real answer card, a flip deck, a one-page sheet.
+const VISUAL_LANGS = new Set(["mermaid", "chart", "visual", "a2ui", "secret",
+  "question", "flashcards", "cheatsheet", "replies"]);
 
 function hastText(node) {
   if (!node) return "";
@@ -42,6 +47,11 @@ function VisualFence({ lang, text }) {
   if (lang === "chart") return <ChartBlock source={text} />;
   if (lang === "visual") return <VisualBlock source={text} />;
   if (lang === "secret") return <SecretCard source={text} />;
+  if (lang === "question") return <QuestionCard source={text} />;
+  // ```replies = quick-reply buttons; the message renders them (latest reply only).
+  if (lang === "replies") return null;
+  if (lang === "flashcards") return <FlashcardsBlock source={text} />;
+  if (lang === "cheatsheet") return <CheatsheetBlock source={text} />;
   return <A2uiBlock source={text} />;
 }
 
@@ -85,9 +95,16 @@ const LOADED = new Set();
 // source is unchanged is never re-created, so the server-rendered diagram stays
 // rock-steady and does not flicker. We also drop native lazy-loading, which
 // could unload/reload the image as the layout reflows.
+// Natural sizes of images already loaded this session (see InlineImage).
+const SIZES = new Map();
+
 const InlineImage = memo(function InlineImage(props) {
   const { src, alt } = props;
   const [broken, setBroken] = useState(false);
+  // Switching chats re-mounts every image; with its size known from the last
+  // load, the box keeps its space and decodes in the same frame (no jump).
+  const size = SIZES.get(src);
+  const known = LOADED.has(src);
   if (broken && !LOADED.has(src)) {
     return (
       <span className="inline-flex items-center gap-1.5 my-1 px-2.5 py-1.5 rounded-lg border border-dashed border-border text-sm text-fg-subtle">
@@ -101,8 +118,14 @@ const InlineImage = memo(function InlineImage(props) {
   return (
     <button type="button" onClick={() => viewImage(src, alt)}
             className="block my-2 cursor-zoom-in" title="Click to view — zoom, pan, download">
-      <img src={src} alt={alt} decoding="async"
-           onLoad={() => LOADED.add(src)} onError={() => setBroken(true)}
+      <img src={src} alt={alt} decoding={known ? "sync" : "async"}
+           {...(size ? { width: size.w, height: size.h, style: { aspectRatio: `${size.w} / ${size.h}`, height: "auto" } } : {})}
+           onLoad={(e) => {
+             LOADED.add(src);
+             const { naturalWidth: w, naturalHeight: h } = e.currentTarget;
+             if (w && h) SIZES.set(src, { w, h });
+           }}
+           onError={() => setBroken(true)}
            className="max-w-full max-h-[460px] rounded-xl border border-border bg-white" />
     </button>
   );
@@ -213,8 +236,9 @@ function Pre({ node, ...props }) {
   const source = useContext(MdSourceContext);
   const fence = fenceLang(node);
   if (fence && VISUAL_LANGS.has(fence.lang)) {
+    if (fence.lang === "replies") return null;
     if (!fenceClosed(source, node)) {
-      return <div role="status" className="my-2 h-24 rounded-xl border border-dashed border-border grid place-items-center text-sm text-ink-faint dark:text-night-faint">{fence.lang === "secret" ? "Preparing a secure field…" : `Drawing ${fence.lang === "a2ui" ? "interface" : fence.lang}…`}</div>;
+      return <div role="status" className="my-2 h-24 rounded-xl border border-dashed border-border grid place-items-center text-sm text-ink-faint dark:text-night-faint">{fence.lang === "secret" ? "Preparing a secure field…" : fence.lang === "question" ? "Preparing a question…" : `Drawing ${fence.lang === "a2ui" ? "interface" : fence.lang}…`}</div>;
     }
     return <VisualFence lang={fence.lang} text={hastText(fence.code).replace(/\n$/, "")} />;
   }

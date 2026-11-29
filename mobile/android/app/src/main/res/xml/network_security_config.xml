@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Agents on a home network are usually plain http://192.168.x.x:8000, so cleartext
+     is allowed. Anything on the public internet should sit behind HTTPS (see docs/REMOTE_ACCESS.md). -->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true">
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </base-config>
+</network-security-config>

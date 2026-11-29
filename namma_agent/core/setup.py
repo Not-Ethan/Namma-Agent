@@ -203,10 +203,20 @@ def integrations_status(config: Optional[dict] = None, check_gws: bool = True) -
         out.append({"id": bid, "label": f"{label} messaging", "kind": "messaging",
                     "state": "ok" if _env_state(*envs) else "not_configured",
                     "needs": list(envs), "next": "" if _env_state(*envs) else hint})
-    wa_mode = os.environ.get("NAMMA_WHATSAPP_MODE", "")
+    # WhatsApp: the real link state, not just "a mode was picked".
+    from namma_agent.comms.whatsapp import WhatsAppChannel
+    from namma_agent.comms.whatsapp_qr import shared_channel, whatsapp_mode
+    if whatsapp_mode() == "qr":
+        wa_state = shared_channel().state
+        wa_ok = wa_state in ("connected", "reconnecting")
+        wa_next = "" if wa_ok else f"Settings → Messaging → WhatsApp → Link my phone (now: {wa_state})"
+    else:
+        cloud = WhatsAppChannel()
+        wa_ok = cloud.available
+        wa_next = "" if wa_ok else ("Settings → Messaging → WhatsApp: link your phone by QR, or add the "
+                                    "Cloud API values (" + ", ".join(cloud.missing()) + ")")
     out.append({"id": "whatsapp", "label": "WhatsApp messaging", "kind": "messaging",
-                "state": "ok" if wa_mode else "not_configured",
-                "next": "" if wa_mode else "Settings → Messaging → WhatsApp (QR link or Cloud API)"})
+                "state": "ok" if wa_ok else "not_configured", "next": wa_next})
     ha = config.get("smart_home") or {}
     ha_ok = bool(ha.get("url")) and bool(os.environ.get(ha.get("token_env") or "HASS_TOKEN"))
     out.append({"id": "home_assistant", "label": "Home Assistant", "state":

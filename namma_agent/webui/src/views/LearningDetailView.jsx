@@ -6,6 +6,8 @@ import {
   learningPathSession, updateLearningPlan,
 } from "../api.js";
 import { IconChevronLeft, IconX } from "@tabler/icons-react";
+import LearningStudio from "../components/rooms/LearningStudio.jsx";
+import RoleEmblem from "../components/RoleEmblem.jsx";
 
 // React Flow is the heaviest dependency in the bundle — load its chunk only
 // when someone actually switches to the Flow view.
@@ -154,8 +156,8 @@ export default function LearningDetailView() {
                 <button onClick={openPathChat}
                         title="Ask about the path, reshape it, or set standing teaching preferences"
                         className="px-4 py-2 rounded-full border border-border text-base font-medium text-fg-soft hover:border-brand hover:text-brand-deep transition inline-flex items-center gap-1.5">
-                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M21 11.5a8.38 8.38 0 0 1-9 8.4 8.5 8.5 0 0 1-3.4-.7L3 21l1.8-5.6a8.38 8.38 0 0 1-.8-3.9 8.5 8.5 0 0 1 8.5-8.5 8.38 8.38 0 0 1 8.5 8.5Z" /></svg>
-                  Path chat
+                  <RoleEmblem role="paedagogus" size={16} />
+                  Paedagogus · Path guide
                 </button>
                 <button onClick={continueLearning} disabled={building}
                         className="px-4 py-2 rounded-full bg-brand text-white hover:bg-brand-deep text-base font-medium disabled:opacity-60 inline-flex items-center gap-2">
@@ -219,6 +221,9 @@ export default function LearningDetailView() {
               <PathFlow plan={plan} currentId={currentId} onOpen={openModule} />
             )}
           </section>
+
+          {/* Phase 12: what Magister observed (learner model) + study shelf + toolkit */}
+          <LearningStudio topicId={id} signal={learningSignal?.at} />
 
           {/* Analytics — a breathing bento grid */}
           <Analytics insights={insights} memory={memory}
@@ -379,7 +384,8 @@ function Tile({ label, icon, className = "", children }) {
 
 function Analytics({ insights, memory = [], preferences = [], onRemovePreference }) {
   const score = insights.understanding;
-  const artifacts = insights.artifacts || [];
+  // Inline artifacts (flashcard decks, cheat sheets) live on the study shelf.
+  const artifacts = (insights.artifacts || []).filter((a) => !String(a.url || "").startsWith("inline:"));
   const strengths = insights.strengths || [];
   const gaps = insights.gaps || [];
   const empty = "text-sm text-fg-subtle leading-relaxed";

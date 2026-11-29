@@ -1,10 +1,11 @@
-import { useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { loadDraft, NEW_CHAT, saveDraft } from "../drafts.js";
 import { uploadFile } from "../api.js";
 import SelectMenu from "./ui/SelectMenu.jsx";
 import { dictationEngine, startBrowserDictation, startRecording, transcribe } from "../voice.js";
 import { MODES, modeById } from "../roles.js";
 import RoleEmblem from "./RoleEmblem.jsx";
-import { IconChevronDown, IconMicrophone, IconPaperclip, IconPlayerStopFilled, IconSend } from "@tabler/icons-react";
+import { IconChevronDown, IconLock, IconMicrophone, IconPaperclip, IconPlayerStopFilled, IconSend } from "@tabler/icons-react";
 
 // Textarea never grows past this (the "net safety height") — it scrolls instead.
 const MAX_H = 200;
@@ -22,14 +23,36 @@ const SLASH_COMMANDS = [
   { cmd: "/help", desc: "Show available commands" },
 ];
 const BANG_HINT = [{ cmd: "!<command>", desc: "Run a shell command, e.g. !df -h" }];
+// Phase 13: Faber's own commands inside a project chat.
+const PROJECT_COMMANDS = [
+  { cmd: "/init", desc: "Write AGENTS.md: the project's layout, commands and conventions" },
+  { cmd: "/review", desc: "Censor reviews the current changes for bugs" },
+  { cmd: "/test", desc: "Run the project's checks (tests, lint, types)" },
+  { cmd: "/diff", desc: "Show what changed in the workspace" },
+  { cmd: "/undo", desc: "Revert the last file change made in this chat" },
+];
+const ROOM_PLACEHOLDER = {
+  magister: "Ask a doubt or tell me where you're stuck…",
+  paedagogus: "Reshape the path, set your pace, or ask how you're doing…",
+  faber: "Tell Faber what to build or fix…",
+  mensor: "Describe what to plan — Mensor reads, never edits…",
+};
 
 // Composer (Phase 9, Hermes layout): the text on top, a toolbar row below —
 // attach, the mode list and the model chip on the left; dictation, hands-free
 // and send (stop while a turn runs) on the right. Always stacked, so narrow
 // windows never squeeze the text field.
 export default function Composer({ onSend, onStop, busy, mode, setMode, autoFocus, name = "Namma Agent", skills = [],
-                                   handsfree = false, setHandsfree, handsfreeStatus = "off", modelLabel, onOpenModelPicker }) {
-  const [text, setText] = useState("");
+                                   handsfree = false, setHandsfree, handsfreeStatus = "off", modelLabel, onOpenModelPicker,
+                                   draftKey = NEW_CHAT, room = null, projectMode = "build", setProjectMode }) {
+  // The unsent text belongs to its chat (drafts.js): restored when you come
+  // back to the chat, kept across restarts for existing chats.
+  const [text, setText] = useState(() => loadDraft(draftKey));
+  const draftRef = useRef(draftKey);
+  useLayoutEffect(() => {
+    if (draftRef.current !== draftKey) { draftRef.current = draftKey; setText(loadDraft(draftKey)); }
+  }, [draftKey]);
+  useEffect(() => { saveDraft(draftRef.current, text); }, [text]);
   const [attachments, setAttachments] = useState([]);
   const [uploading, setUploading] = useState(false);
   const [recording, setRecording] = useState(false);
@@ -73,6 +96,10 @@ export default function Composer({ onSend, onStop, busy, mode, setMode, autoFocu
   function submit() {
     if (busy) return;
     if (!text.trim() && attachments.length === 0) return;
+    // Clear the draft now: sending a new chat's first message swaps this
+    // composer for the chat's own, so an effect after setText("") may never run
+    // and the next new chat would open pre-filled with the sent text.
+    saveDraft(draftRef.current, "");
     onSend(text, attachments);
     setText("");
     setAttachments([]);
@@ -143,7 +170,7 @@ export default function Composer({ onSend, onStop, busy, mode, setMode, autoFocu
     // Built-in commands, then enabled skills: "/deep-research <topic>" runs
     // that skill's procedure for this message (the server loads it).
     hints = [
-      ...SLASH_COMMANDS,
+      ...(room?.room === "projects" ? PROJECT_COMMANDS : room ? [] : SLASH_COMMANDS),
       ...skills.map((s) => ({ cmd: "/" + s.name, desc: s.description, skill: true })),
     ].filter((c) => c.cmd.toLowerCase().startsWith(typed)).slice(0, 12);
   } else if (text.startsWith("!")) {
@@ -189,9 +216,16 @@ export default function Composer({ onSend, onStop, busy, mode, setMode, autoFocu
           value={text}
           autoFocus={autoFocus}
           onChange={(e) => setText(e.target.value)}
-          onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); submit(); } }}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); submit(); return; }
+            // opencode-style: Tab flips Build ⇄ Plan in an empty project composer.
+            if (e.key === "Tab" && !e.shiftKey && room?.room === "projects" && !text && setProjectMode) {
+              e.preventDefault(); setProjectMode(projectMode === "plan" ? "build" : "plan");
+            }
+          }}
           rows={1}
-          placeholder={mode === "chat" ? `Message ${name}…`
+          placeholder={room ? (ROOM_PLACEHOLDER[room.room === "projects" ? (projectMode === "plan" ? "mensor" : "faber") : room.id] || `Message ${room.role}…`)
+            : mode === "chat" ? `Message ${name}…`
             : mode === "setup" ? "What should we set up?"
             : `Ask ${name} to do something…`}
           className="composer-input resize-none bg-transparent outline-none px-1.5 py-2 text-prose placeholder:text-fg-subtle overflow-y-hidden max-h-[200px] w-full"
@@ -201,7 +235,13 @@ export default function Composer({ onSend, onStop, busy, mode, setMode, autoFocu
                   className="h-9 w-9 grid place-items-center rounded-lg text-fg-muted hover:bg-surface-hover">
             {uploading ? <span className="text-xs">…</span> : <PaperclipIcon />}
           </button>
-          <ModeMenu mode={mode} setMode={setMode} />
+          {room?.room === "projects" ? (
+            <ProjectModeSwitch mode={projectMode} onChange={setProjectMode} />
+          ) : room ? (
+            <RoomChip room={room} />
+          ) : (
+            <ModeMenu mode={mode} setMode={setMode} />
+          )}
           {onOpenModelPicker && <ModelChip label={modelLabel} onClick={onOpenModelPicker} />}
           <span className="flex-1" aria-hidden="true" />
           <button type="button" onClick={record} disabled={transcribing}
@@ -250,6 +290,37 @@ function ModeMenu({ mode, setMode }) {
                   const cur = modeById(mode);
                   return (<><RoleTile role={cur.role} emblem={cur.emblem} /><span className="text-fg">{cur.label}</span></>);
                 }} />
+  );
+}
+
+// Phase 12–13: a locked room shows its agent instead of the mode list — the
+// room decides who answers, like Setup mode's Architectus.
+function RoomChip({ room }) {
+  return (
+    <span className="inline-flex items-center gap-1.5 h-8 rounded-md px-2 text-sm text-fg" data-testid="room-chip"
+          title={`${room.role} · ${room.title}: ${room.description || ""} This chat is locked to ${room.role}.`}>
+      <RoleTile role={room.role} emblem={room.emblem} />
+      <span>{room.role}</span>
+      <IconLock size={12} stroke={2} className="text-fg-subtle" aria-label="locked" />
+    </span>
+  );
+}
+
+function ProjectModeSwitch({ mode, onChange }) {
+  const opts = [["build", "Build", "Faber", "faber"], ["plan", "Plan", "Mensor", "mensor"]];
+  return (
+    <div role="radiogroup" aria-label="Project agent" className="inline-flex items-center rounded-lg border border-border p-0.5"
+         title="Tab switches Build ⇄ Plan">
+      {opts.map(([id, label, role, emblem]) => (
+        <button key={id} type="button" role="radio" aria-checked={mode === id} onClick={() => onChange?.(id)}
+                className={`inline-flex items-center gap-1 h-7 rounded-md px-2 text-sm transition
+                  ${mode === id ? "bg-accent-wash text-fg" : "text-fg-muted hover:text-fg"}`}>
+          <RoleEmblem role={emblem} size={14} />
+          <span>{label}</span>
+          <span className="hidden sm:inline text-2xs text-fg-subtle">· {role}</span>
+        </button>
+      ))}
+    </div>
   );
 }
 

@@ -172,6 +172,26 @@ Full details in [GATEWAYS.md](GATEWAYS.md); the short version:
 Because the bridge is pinned to *your* chat id, it runs at `owner` trust —
 see [COMMS.md](COMMS.md#trust-levels--who-is-allowed-to-do-what).
 
+Everything you can do from Telegram (projects, lessons, `/pair`, …) is in
+[TELEGRAM.md](TELEGRAM.md).
+
+## Part 6b — Use it from the Android app (~3 min)
+
+**Easiest: through the desktop app (no open ports, no domain, no HTTPS).**
+
+1. Desktop app: tray → **Runs on → Hosted agent…** → *Over SSH*. Enter `ubuntu@YOUR_IP`
+   and pick the private key you downloaded when you created the VM. The app connects
+   through SSH, makes its own pairing code on the server, and from then on everything
+   you see (chats, settings, memory) is the server's.
+2. Install `NammaAgent-<ver>.apk` on the phone from the [latest release](https://github.com/SanthoshReddy352/Namma-Agent/releases/latest).
+3. Desktop: Settings → **Devices** → *Allow phones on this Wi-Fi* → *Pair a phone or
+   computer*, and scan the QR. At home the phone reaches the server through the desktop.
+
+**Phone anywhere, without the desktop:** give the server its own address. Put HTTPS
+in front of it (Caddy, two lines) and set `server.public_url`
+([REMOTE_ACCESS.md §5](REMOTE_ACCESS.md#5-host-it-oracle-cloud-free-tier-or-any-vps)), then run
+`namma devices pair` on the server (or send `/pair` to your bot) and scan the QR.
+
 ## Part 7 — Verify & celebrate
 
 ```bash

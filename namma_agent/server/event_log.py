@@ -54,8 +54,12 @@ EVENT_SCHEMA: dict[str, tuple[str, ...]] = {
     "tools_trimmed": ("session_id", "limit", "dropped"),
     "turn_budget_exceeded": ("session_id", "tokens", "budget"),
     "context_compacted": ("session_id", "phase"),
+    # the decision layer (core/reflexes.py) and the setup planner (core/setup_tree.py)
+    "reflex": ("session_id", "name", "detail"),
+    "planner": ("session_id", "branch", "detail"),
     # chat content & panels
     "session_titled": ("session_id", "title"),
+    "prompt_saved": ("session_id", "turn_id"),   # groups runs/plans/files per prompt
     "todo_updated": ("todos",),
     "plan_updated": ("session_id", "plan"),
     "visual": ("session_id", "artifact"),
@@ -68,6 +72,14 @@ EVENT_SCHEMA: dict[str, tuple[str, ...]] = {
     "learning_plan_updated": (),
     "learning_insights": (),
     "history_changed": ("session_id",),
+    # locked rooms (Phases 12–13)
+    "route_suggestion": ("session_id", "target"),
+    "lesson_state": ("session_id",),
+    "question_graded": ("session_id", "question_id"),
+    "learning_suggestions": (),
+    "code_changed": ("session_id", "path"),
+    "code_checks": ("session_id", "ok"),
+    "code_plan_saved": ("session_id", "path"),
     # setup (Phase 5)
     "mcp_status": ("server", "state"),
     "secret_redacted": ("session_id", "labels"),

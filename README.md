@@ -227,6 +227,55 @@ agent, $0/month, ~30 minutes, written for someone who has never opened a cloud
 console) and a `docker compose up -d` path. One installer line, an access
 token, and the zero-open-ports Telegram gateway by default.
 
+### 📱 On your phone: the Android app
+
+A native Android app (Kotlin + Jetpack Compose) gives you the whole agent on your
+phone: chats, Projects, the Learning Room with tap-to-answer questions, agents
+and personas, memory, automations, settings and notifications. It connects to
+**your** agent (desktop, home server or a hosted VM); nothing runs on someone
+else's cloud. The phone is optional: the desktop and web apps never need it.
+
+The desktop app has **two modes**:
+
+| Mode | Where the work happens | Phone links through |
+|---|---|---|
+| **This computer** (default) | On your PC: its files, browser and apps | The desktop: Settings → Devices → *Allow phones on this Wi-Fi* |
+| **Hosted agent** | On your server (Oracle free tier, any VPS). The desktop is only the window onto it. | The desktop, which relays to the server. Or the server directly, if it has its own HTTPS address |
+
+**Daily use with a hosted agent (e.g. Oracle free tier):**
+
+1. Host the agent ([Oracle walkthrough](docs/DEPLOY_ORACLE.md)).
+2. Desktop: tray → **Runs on → Hosted agent…** → *Over SSH*, enter `ubuntu@<server IP>` and
+   pick the SSH key you use for the server. No open ports, domain or HTTPS needed: the
+   connection runs inside SSH and the pairing code is made for you.
+3. Phone: install `NammaAgent-<version>.apk` from the
+   [latest release](https://github.com/SanthoshReddy352/Namma-Agent/releases/latest), then on
+   the desktop Settings → **Devices** → *Allow phones on this Wi-Fi* → *Pair a phone*, and scan
+   the QR with the app or the phone's camera. The phone shows the server's agent.
+
+Phones away from home without the desktop need the server to have its own address
+(Caddy + HTTPS, Tailscale or a Cloudflare tunnel). See
+[docs/REMOTE_ACCESS.md](docs/REMOTE_ACCESS.md).
+
+**Daily use with your desktop ("This computer"):** Settings → **Devices** → turn on
+**Allow phones on this Wi-Fi**, then *Pair a phone or computer* and scan the QR. The app
+also finds your computer on the Wi-Fi by itself. Away from home, use *Share over the
+internet* (a free cloudflared or ngrok tunnel) or Tailscale.
+
+**Developing / testing from source:**
+
+```bash
+python -m namma_agent serve --lan                    # phone on the same Wi-Fi
+python -m namma_agent serve --tunnel cloudflared     # phone anywhere (free quick tunnel; or --tunnel ngrok)
+```
+
+Both print a pairing QR. In these modes every remote caller needs a paired key.
+To build the app yourself: `cd mobile/android && ./gradlew installDebug`. See
+[mobile/android/README.md](mobile/android/README.md).
+
+The desktop app can also be a client of a hosted agent: Tray → **Connect to a
+remote agent…**.
+
 ---
 
 ## Memory (Engram)
@@ -391,10 +440,12 @@ can **author itself** after solving a novel task. When no tool covers a need,
 
 ### 🗣️ Voice & messaging
 
-Voice is 100% browser-native (Web Speech API) — no server audio. Chat with
-your assistant from your phone over Telegram, Discord, Slack, WhatsApp, or
-Signal — each channel with its own trust level (see
-[docs/COMMS.md](docs/COMMS.md)).
+Voice is 100% browser-native (Web Speech API) — no server audio. The Android app
+uses the phone's own speech recogniser and text-to-speech. Chat with your
+assistant over Telegram, Discord, Slack, WhatsApp, or Signal, each channel with
+its own trust level. Telegram is a full client: projects, Learning Room lessons
+with answer buttons, personas, memory, routines and `/pair`. See
+[docs/TELEGRAM.md](docs/TELEGRAM.md) and [docs/COMMS.md](docs/COMMS.md).
 
 ---
 
@@ -469,6 +520,9 @@ Each degrades gracefully — if the binary is missing, the tool returns a clear
 - **[docs/BENCHMARKS.md](docs/BENCHMARKS.md)** — the memory eval: methodology,
   current numbers, how to reproduce them without an API key.
 - **[docs/COMMS.md](docs/COMMS.md)** — connect Telegram, Signal, Slack, WhatsApp, Discord.
+- **[docs/TELEGRAM.md](docs/TELEGRAM.md)** — everything you can do from Telegram (projects, lessons, `/pair`, …).
+- **[docs/REMOTE_ACCESS.md](docs/REMOTE_ACCESS.md)** — the Android app, other computers and hosted agents: pairing, tunnels, HTTPS, security.
+- **[mobile/android/README.md](mobile/android/README.md)** — build, test and sign the Android app.
 - **[docs/SKILLS.md](docs/SKILLS.md)** — how skills (procedural memory) work.
 - **[docs/EXTENDING.md](docs/EXTENDING.md)** — create your own tools and skills.
 - **[docs/PLUGINS.md](docs/PLUGINS.md)** — attach external MCP servers (memory

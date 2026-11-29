@@ -1,0 +1,215 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<title>Where your agent runs</title>
+<style>
+  :root { --bg: #f6f8fc; --fg: #10131a; }
+  html, body { margin: 0; min-height: 100%; background: var(--bg); color: var(--fg);
+    font: 14px "Segoe UI Variable", "Segoe UI", system-ui, sans-serif; }
+  .band { position: fixed; inset: 0 0 auto 0; height: 34px; -webkit-app-region: drag; }
+  main { max-width: 600px; margin: 0 auto; padding: 64px 28px 36px; display: flex; flex-direction: column; gap: 16px; }
+  h1 { margin: 0; font: 600 24px Georgia, "Times New Roman", serif; }
+  h2 { margin: 0; font-size: 15px; font-weight: 600; }
+  p { margin: 0; line-height: 1.55; opacity: .8; }
+  .modes { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+  .mode { text-align: left; padding: 16px; border-radius: 12px; cursor: pointer; background: transparent; color: var(--fg);
+    border: 1px solid color-mix(in srgb, var(--fg) 18%, transparent); display: flex; flex-direction: column; gap: 6px; font: inherit; }
+  .mode[aria-pressed="true"] { border-color: var(--fg); box-shadow: inset 0 0 0 1px var(--fg); }
+  .mode small { opacity: .72; line-height: 1.5; }
+  .tabs { display: flex; gap: 6px; }
+  .tab { font: inherit; padding: 7px 14px; border-radius: 999px; cursor: pointer; color: var(--fg); background: transparent;
+    border: 1px solid color-mix(in srgb, var(--fg) 20%, transparent); }
+  .tab[aria-selected="true"] { background: var(--fg); color: var(--bg); border-color: var(--fg); }
+  .panel { display: flex; flex-direction: column; gap: 12px; padding: 16px; border-radius: 12px;
+    border: 1px solid color-mix(in srgb, var(--fg) 14%, transparent); }
+  label { display: flex; flex-direction: column; gap: 6px; font-weight: 600; font-size: 13px; }
+  input, select { font: inherit; padding: 10px 12px; border-radius: 8px; color: var(--fg); background: transparent;
+    border: 1px solid color-mix(in srgb, var(--fg) 25%, transparent); }
+  select option { color: #10131a; }
+  input:focus-visible, select:focus-visible, button:focus-visible { outline: 2px solid color-mix(in srgb, var(--fg) 60%, transparent); outline-offset: 1px; }
+  .code { font-family: "Cascadia Mono", Consolas, monospace; letter-spacing: .15em; text-transform: uppercase; }
+  .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: end; }
+  .row > label { flex: 1; min-width: 160px; }
+  button.btn { font: inherit; padding: 9px 16px; border-radius: 8px; cursor: pointer; color: var(--fg);
+    background: transparent; border: 1px solid color-mix(in srgb, var(--fg) 22%, transparent); }
+  button.primary { background: var(--fg); color: var(--bg); border-color: var(--fg); }
+  button:disabled { opacity: .5; cursor: default; }
+  .err { color: #c81e1e; min-height: 1.2em; white-space: pre-wrap; }
+  .hint { font-size: 12.5px; opacity: .72; line-height: 1.6; }
+  code { font-family: "Cascadia Mono", Consolas, monospace; font-size: 12px; }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<div class="band"></div>
+<main>
+  <div class="row" id="back-row" hidden><button class="btn" id="back" type="button">&larr; Back to your agent</button></div>
+  <h1>Where should your agent run?</h1>
+  <div class="modes" role="group" aria-label="Mode">
+    <button class="mode" id="m-local" aria-pressed="false" type="button">
+      <h2>This computer</h2>
+      <small>The agent runs here and works on this machine: its files, browser and apps. Phones can link to it from Settings → Devices.</small>
+    </button>
+    <button class="mode" id="m-hosted" aria-pressed="false" type="button">
+      <h2>Hosted agent</h2>
+      <small>The agent runs on your server (an Oracle Cloud VM, any VPS). This app is just the window onto it: chats, settings and work all happen there.</small>
+    </button>
+  </div>
+
+  <section id="local" hidden>
+    <div class="row"><button class="btn primary" id="go-local" type="button">Use this computer</button></div>
+  </section>
+
+  <section id="hosted" hidden style="display:flex;flex-direction:column;gap:12px">
+    <div class="panel" id="saved" hidden>
+      <h2 id="saved-title">Your saved hosted agent</h2>
+      <p id="saved-sub">Already set up. Connect to it again, no code needed.</p>
+      <div class="err" id="err-saved" role="alert" aria-live="assertive"></div>
+      <div class="row">
+        <button class="btn primary" id="use-saved" type="button">Connect</button>
+        <button class="btn" id="forget-saved" type="button">Forget it</button>
+      </div>
+    </div>
+    <div class="tabs" role="tablist">
+      <button class="tab" role="tab" id="t-ssh" aria-selected="true" type="button">Over SSH (recommended for a VPS)</button>
+      <button class="tab" role="tab" id="t-direct" aria-selected="false" type="button">Address + pairing code</button>
+    </div>
+
+    <form id="f-ssh" class="panel">
+      <p>Connects with the SSH key you already use for the server. No open ports, domain or HTTPS needed: the connection runs inside SSH, and a pairing code is made for you.</p>
+      <label>Server
+        <input id="target" placeholder="ubuntu@203.0.113.7" autocomplete="off" spellcheck="false" required>
+      </label>
+      <div class="row">
+        <label>SSH key
+          <select id="key"><option value="">ssh-agent / ~/.ssh/config</option></select>
+        </label>
+        <button class="btn" id="browse" type="button">Browse…</button>
+      </div>
+      <div class="row">
+        <label style="max-width:160px">Agent port on the server
+          <input id="rport" value="8000" inputmode="numeric" maxlength="5">
+        </label>
+        <label id="code-wrap" hidden>Pairing code
+          <input id="scode" class="code" placeholder="ABCD-2345" maxlength="9" autocomplete="one-time-code">
+        </label>
+      </div>
+      <div class="err" id="err-ssh" role="alert" aria-live="assertive"></div>
+      <div class="row"><button class="btn primary" id="go-ssh" type="submit">Connect</button></div>
+      <p class="hint" id="nossh" hidden>No SSH client was found. On Windows: Settings → System → Optional features → add <b>OpenSSH Client</b>.</p>
+    </form>
+
+    <form id="f-direct" class="panel" hidden>
+      <p>For an agent with its own address: HTTPS behind Caddy, a Tailscale name, a tunnel, or a computer on your network.</p>
+      <label>Agent address
+        <input id="url" placeholder="https://agent.example.com or 192.168.1.20:8765" autocomplete="url" spellcheck="false" required>
+      </label>
+      <label>Pairing code
+        <input id="code" class="code" placeholder="ABCD-2345" maxlength="9" autocomplete="one-time-code" required>
+      </label>
+      <div class="err" id="err" role="alert" aria-live="assertive"></div>
+      <div class="row"><button class="btn primary" id="go" type="submit">Connect</button></div>
+      <p class="hint">Get a code on the agent: <b>Settings → Devices → Pair a phone or computer</b>, send <code>/pair</code> to its Telegram bot, or run <code>namma devices pair</code> on the server. Codes work once and expire after 10 minutes.</p>
+    </form>
+  </section>
+</main>
+<script>
+  const q = new URLSearchParams(location.search);
+  const ok = (c) => /^#[0-9a-f]{6}$/i.test(c || "");
+  if (ok(q.get("bg"))) document.documentElement.style.setProperty("--bg", q.get("bg"));
+  if (ok(q.get("fg"))) document.documentElement.style.setProperty("--fg", q.get("fg"));
+  const api = window.nammaDesktop;
+  const $ = (id) => document.getElementById(id);
+
+  function mode(m) {
+    $("m-local").setAttribute("aria-pressed", String(m === "local"));
+    $("m-hosted").setAttribute("aria-pressed", String(m === "hosted"));
+    $("local").hidden = m !== "local";
+    $("hosted").hidden = m !== "hosted";
+  }
+  function tab(t) {
+    $("t-ssh").setAttribute("aria-selected", String(t === "ssh"));
+    $("t-direct").setAttribute("aria-selected", String(t === "direct"));
+    $("f-ssh").hidden = t !== "ssh";
+    $("f-direct").hidden = t !== "direct";
+  }
+  $("m-local").onclick = () => mode("local");
+  $("m-hosted").onclick = () => mode("hosted");
+  $("t-ssh").onclick = () => tab("ssh");
+  $("t-direct").onclick = () => tab("direct");
+  $("go-local").onclick = () => api.boot.useLocal();
+  $("back").onclick = () => api.boot.back();
+  api.boot.canGoBack().then((ok) => { $("back-row").hidden = !ok; });
+
+  function addKey(path, select) {
+    if (!path) return;
+    if (![...$("key").options].some((o) => o.value === path)) {
+      const o = document.createElement("option"); o.value = path; o.textContent = path; $("key").appendChild(o);
+    }
+    if (select) $("key").value = path;
+  }
+  $("browse").onclick = async () => addKey(await api.boot.pickKey(), true);
+
+  api.boot.sshDefaults().then((d) => {
+    if (!d) return;
+    $("nossh").hidden = !!d.ssh;
+    (d.keys || []).forEach((k) => addKey(k, false));
+    if (d.last) {
+      $("target").value = d.last.target || "";
+      if (d.last.keyFile) addKey(d.last.keyFile, true);
+      if (d.last.remotePort) $("rport").value = d.last.remotePort;
+    } else if ((d.keys || [])[0]) $("key").value = d.keys[0];
+  });
+
+  // Pairing deep links and errors land here with ?url=&code= / ?error=
+  if (q.get("url")) $("url").value = q.get("url");
+  if (q.get("code")) { $("code").value = q.get("code"); tab("direct"); }
+  const startMode = q.get("mode") || (q.get("url") || q.get("code") ? "hosted" : "hosted");
+  mode(startMode);
+  if (q.get("error")) { $("err-ssh").textContent = q.get("error"); $("err").textContent = q.get("error"); }
+
+  // A hosted agent that is already set up: one click to use it again. When the
+  // server refused this computer's login (reconfigure=1) the card says so, and
+  // the forms below are how to fix it.
+  api.boot.info().then((i) => {
+    if (!i || !i.saved) return;
+    $("saved").hidden = false;
+    $("saved-title").textContent = `Your hosted agent: ${i.saved.target}`;
+    if (q.get("reconfigure")) {
+      $("saved-sub").textContent = "The server didn't accept this computer's login. Fix it below (pick the right SSH key, or pair again with a new code), or try once more.";
+      $("err-saved").textContent = q.get("error") || "";
+      $("use-saved").textContent = "Try again";
+    }
+  });
+  $("use-saved").onclick = async (e) => { e.target.disabled = true; e.target.textContent = "Connecting…"; await api.boot.useHosted(); };
+  $("forget-saved").onclick = async () => {
+    if (confirm("Forget this hosted agent? This computer's key is revoked there and you'd need to set it up again.")) await api.boot.forgetHosted();
+  };
+
+  $("f-ssh").onsubmit = async (e) => {
+    e.preventDefault();
+    $("err-ssh").textContent = "";
+    $("go-ssh").disabled = true; $("go-ssh").textContent = "Connecting…";
+    const r = await api.boot.connect({ via: "ssh", target: $("target").value, keyFile: $("key").value,
+      remotePort: $("rport").value, code: $("scode").value });
+    if (!r || !r.ok) {
+      $("err-ssh").textContent = (r && r.error) || "Couldn't connect.";
+      if (r && r.needCode) { $("code-wrap").hidden = false; $("scode").focus(); }
+      $("go-ssh").disabled = false; $("go-ssh").textContent = "Connect";
+    }
+  };
+  $("f-direct").onsubmit = async (e) => {
+    e.preventDefault();
+    $("err").textContent = "";
+    $("go").disabled = true; $("go").textContent = "Connecting…";
+    const r = await api.boot.connect({ via: "direct", url: $("url").value, code: $("code").value });
+    if (!r || !r.ok) {
+      $("err").textContent = (r && r.error) || "Couldn't connect.";
+      $("go").disabled = false; $("go").textContent = "Connect";
+    }
+  };
+</script>
+</body>
+</html>

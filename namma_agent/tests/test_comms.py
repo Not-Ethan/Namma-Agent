@@ -387,8 +387,10 @@ def test_inbound_mode_command():
 
 def test_inbound_model_picker_flow():
     ch = TelegramChannel(token="t", chat_id="42")
-    sent = []
+    sent, menus = [], []
     ch.send = lambda text: sent.append(text) or True
+    # Phase 8: pickers carry tap buttons (inline keyboard) as well as the numbered text.
+    ch.send_menu = lambda text, markup: (sent.append(text), menus.append(markup)) and True
     models = [{"id": "opus", "label": "Claude Opus"}, {"id": "gpt", "label": "GPT-5.5"}]
     used = []
     inbound = TelegramInbound(
@@ -400,6 +402,8 @@ def test_inbound_model_picker_flow():
     menu = sent[-1]
     assert "1. Claude Opus" in menu and "2. GPT-5.5" in menu and "0. Cancel" in menu
     assert inbound._pending_models == models
+    labels = [b["text"] for row in menus[-1]["inline_keyboard"] for b in row]
+    assert "Claude Opus" in labels and "GPT-5.5" in labels and "✖ Cancel" in labels
 
     # A bad choice re-prompts and keeps the picker open.
     inbound._dispatch({"message": {"chat": {"id": 42}, "text": "9"}})
@@ -424,6 +428,7 @@ def test_inbound_model_cancel():
     ch = TelegramChannel(token="t", chat_id="42")
     sent = []
     ch.send = lambda text: sent.append(text) or True
+    ch.send_menu = lambda text, markup: sent.append(text) or True
     inbound = TelegramInbound(ch, lambda t, s, m, a=None, model=None: ("ok", s),
                               get_models=lambda: [{"id": "x", "label": "X"}])
     inbound._handle_command("/model")
@@ -1109,9 +1114,12 @@ def test_webhook_routes_dispatch_to_bridge():
     mgr.start_inbound(lambda text, s, m, a=None, model=None: (seen.append(text) or "ok", "s1"))
     client, _ = _webhook_client(mgr)
 
-    # WhatsApp text message → routed to the bridge (background thread).
+    # WhatsApp text message from the configured number → routed to the bridge
+    # (background thread). Since the 2026-11-27 redesign a message from any
+    # other number is ignored.
     client.post("/webhooks/whatsapp", json={"entry": [{"changes": [{"value": {"messages": [
-        {"type": "text", "text": {"body": "hi wa"}}]}}]}]})
+        {"from": "15550001111", "type": "text", "text": {"body": "stranger"}},
+        {"from": "9", "type": "text", "text": {"body": "hi wa"}}]}}]}]})
     # WhatsApp verify handshake now succeeds (token matches the unset default "").
     # Slack real event → routed too.
     client.post("/webhooks/slack", json={"event": {"type": "message", "text": "hi slack"}})
@@ -1122,3 +1130,4 @@ def test_webhook_routes_dispatch_to_bridge():
             break
         time.sleep(0.01)
     assert "hi wa" in seen and "hi slack" in seen
+    assert "stranger" not in seen

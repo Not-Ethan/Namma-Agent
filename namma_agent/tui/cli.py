@@ -111,6 +111,10 @@ def build_parser() -> argparse.ArgumentParser:
     serve = sub.add_parser("serve", help="Run the web UI and API")
     serve.add_argument("--host", default=None, help="Bind address")
     serve.add_argument("--port", type=int, default=None, help="Port")
+    serve.add_argument("--lan", action="store_true",
+                       help="Reachable from phones on this Wi-Fi (binds 0.0.0.0; remote callers must pair)")
+    serve.add_argument("--tunnel", choices=["cloudflared", "ngrok"], default=None,
+                       help="Also open a public tunnel so the phone app can reach this agent from anywhere")
     serve.set_defaults(func=cmd_serve)
 
     # -- sessions ----------------------------------------------------------
@@ -191,6 +195,17 @@ def build_parser() -> argparse.ArgumentParser:
 
     version = sub.add_parser("version", help="Print the version")
     version.set_defaults(func=cmd_version)
+
+    devices = sub.add_parser("devices", help="Link phones and other computers (pairing codes)")
+    dev_sub = devices.add_subparsers(dest="devices_cmd")
+    dev_pair = dev_sub.add_parser("pair", help="Show a one-time pairing code + QR for a new device")
+    dev_pair.add_argument("--url", default="", help="Address the device should use (default: server.public_url / LAN)")
+    dev_pair.add_argument("--json", action="store_true",
+                          help="Print the code as JSON (the desktop app's SSH connect reads this)")
+    dev_sub.add_parser("list", help="List linked devices")
+    dev_revoke = dev_sub.add_parser("revoke", help="Revoke a device's key")
+    dev_revoke.add_argument("device_id", help="Device id (from `namma devices list`)")
+    devices.set_defaults(func=cmd_devices)
 
     return parser
 
@@ -361,6 +376,8 @@ def _run_plain(service: Any, args: argparse.Namespace, session_id: Optional[str]
     bridge = ConsoleInbound(turn, get_models=service.configured_models,
                             name=assistant_name(service.config))
     bridge._session_id = session_id
+    from namma_agent.comms.actions import ChannelActions
+    bridge.actions = ChannelActions(service)   # /projects, /learn, /pair… in the REPL too
     bridge._mode = args.mode
     bridge._model_id = args.model
     bridge.run_blocking()
@@ -425,8 +442,66 @@ def cmd_serve(args: argparse.Namespace) -> int:
         os.environ["NAMMA_HOST"] = str(args.host)
     if getattr(args, "port", None):
         os.environ["NAMMA_PORT"] = str(args.port)
-    main(server_only=True)
+    lan, tunnel_kind = bool(getattr(args, "lan", False)), getattr(args, "tunnel", None)
+    tunnel = None
+    if lan or tunnel_kind:
+        # Phone testing from source: anything that isn't this machine must pair first.
+        os.environ["NAMMA_REMOTE_REQUIRES_KEY"] = "1"
+    if lan and not getattr(args, "host", None):
+        os.environ["NAMMA_HOST"] = "0.0.0.0"
+    if tunnel_kind:
+        from namma_agent.config import server_bind
+        from namma_agent.core.tunnel import start_tunnel
+
+        _host, port = server_bind()
+        print(f"Starting {tunnel_kind} tunnel to port {port}…")
+        tunnel, err = start_tunnel(tunnel_kind, port)
+        if tunnel is None:
+            print(err)
+            return 1
+        os.environ["NAMMA_PUBLIC_URL"] = tunnel.url
+        import atexit
+        atexit.register(tunnel.stop)
+    if lan or tunnel:
+        _print_phone_pairing(tunnel.url if tunnel else "")
+    try:
+        main(server_only=True)
+    finally:
+        if tunnel:
+            tunnel.stop()
     return 0
+
+
+def _print_phone_pairing(url: str = "") -> None:
+    """Print a pairing code + QR for the phone app (dev / testing from source)."""
+    try:
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    except (AttributeError, ValueError):
+        pass
+    from namma_agent.config import load_config
+    from namma_agent.core.devices import DeviceStore, gateway_urls, pairing_qr_link, qr_terminal
+
+    urls = gateway_urls(load_config())
+    target = url or urls["best"]
+    code = DeviceStore().create_code("serve")
+    print("")
+    print("── Connect the Namma Agent phone app ─────────────────────────────")
+    if target:
+        print(f"Server: {target}")
+    if not url and len(urls["lan"]) > 1:
+        print("Other addresses on this network: " + ", ".join(urls["lan"][1:]))
+    if not target:
+        print("No address other devices can reach yet: use --lan (same Wi-Fi) or --tunnel cloudflared.")
+    print(f"Pairing code: {code['display']}   (single use, 10 minutes — `namma devices pair` makes another)")
+    if target:
+        qr_link = pairing_qr_link(target, code["code"])
+        qr = qr_terminal(qr_link)
+        if qr:
+            print("Scan with the app (Connect > Scan pairing QR) or the phone's camera:")
+            print(qr)
+        print(f"Or open on the phone: {qr_link}")
+    print("Callers other than this computer need a paired device key in this mode.")
+    print("──────────────────────────────────────────────────────────────────", flush=True)
 
 
 def cmd_sessions(args: argparse.Namespace) -> int:
@@ -900,6 +975,65 @@ def cmd_version(args: argparse.Namespace) -> int:
     from namma_agent.version import __version__
 
     print(f"{assistant_name()} v{__version__}")
+    return 0
+
+
+def cmd_devices(args: argparse.Namespace) -> int:
+    """Phase 8 gateway: pair / list / revoke linked devices without the UI —
+    the way to link the phone app to a headless server (Oracle Cloud, a VPS)."""
+    import datetime as _dt
+
+    from namma_agent.config import load_config
+    from namma_agent.core.devices import (
+        DeviceStore,
+        gateway_urls,
+        pairing_qr_link,
+        qr_terminal,
+    )
+
+    # The QR is drawn with block characters; a cp1252 Windows console can't encode them.
+    try:
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    except (AttributeError, ValueError):
+        pass
+    store = DeviceStore()
+    action = getattr(args, "devices_cmd", None) or "list"
+    if action == "pair":
+        urls = gateway_urls(load_config())
+        url = (args.url or "").strip().rstrip("/") or urls["best"]
+        if getattr(args, "json", False):
+            import json as _json
+            code = store.create_code("SSH")
+            print(_json.dumps({"code": code["code"], "display": code["display"], "ttl": code["ttl"]}), flush=True)
+            return 0
+        code = store.create_code("CLI")
+        print(f"Pairing code: {code['display']}   (single use, expires in {code['ttl'] // 60} minutes)")
+        if url:
+            link = pairing_qr_link(url, code["code"])
+            print(f"Server address: {url}")
+            qr = qr_terminal(link)
+            if qr:
+                print()
+                print("Scan with the Namma Agent app (Connect > Scan pairing QR):")
+                print()
+                print(qr)
+            else:
+                print(f"Link: {link}   (pip install segno to show a QR here)")
+        else:
+            print("No reachable address is configured. Set server.public_url (e.g. https://agent.example.com)")
+            print("or bind to your LAN (server.host: 0.0.0.0), or pass --url.")
+        return 0
+    if action == "revoke":
+        ok = store.revoke(args.device_id)
+        print("Revoked." if ok else "No such active device.")
+        return 0 if ok else 1
+    devices = store.list()
+    if not devices:
+        print("No linked devices. Run `namma devices pair` to link the phone app.")
+        return 0
+    for d in devices:
+        seen = _dt.datetime.fromtimestamp(d["last_seen"]).strftime("%Y-%m-%d %H:%M") if d.get("last_seen") else "never"
+        print(f"{d['id']}  {d['name']:<28} {d['platform']:<8} last seen {seen}  {d.get('last_ip', '')}")
     return 0
 
 

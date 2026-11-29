@@ -33,7 +33,7 @@ describe("sub-agent details", () => {
   it("opens a run to show its brief, budget, chips, steps, result and transcript", async () => {
     vi.spyOn(globalThis, "fetch").mockImplementation(() => json({ turns: [{ role: "user", content: "GOAL: Find the ISS speed" }, { role: "assistant", content: "7.66 km/s" }] }));
     render(<RunsPanel runs={[run]} docked={false} />);
-    expect(screen.getByText(/completed · 2\/12 steps/)).toBeTruthy();
+    expect(screen.getByText(/completed · 2 tool calls · up to 12 rounds/)).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Show details for ISS research" }));
     expect(screen.getByText(/CONTEXT FROM THE MAIN AGENT:/)).toBeTruthy();
     expect(screen.getByText("web")).toBeTruthy();

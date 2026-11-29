@@ -29,6 +29,16 @@ contextBridge.exposeInMainWorld("nammaDesktop", {
   installUpdate: () => ipcRenderer.invoke("update:install"),
   appInfo: () => ipcRenderer.invoke("app:info"),
   revealLogs: () => ipcRenderer.invoke("logs:reveal"),
+  // Where the agent runs (this computer / a hosted agent) and phones through the desktop.
+  host: {
+    info: () => ipcRenderer.invoke("host:info"),
+    // "local" | "hosted" (the saved hosted agent, or set one up) | "configure" (set up / change) | "forget"
+    change: (mode) => ipcRenderer.invoke("host:change", ["local", "hosted", "configure", "forget"].includes(mode) ? mode : "configure"),
+  },
+  phones: {
+    set: (on, port) => ipcRenderer.invoke("relay:set", !!on, Number(port) || 0),
+    pairing: () => ipcRenderer.invoke("relay:pairing"),
+  },
   onEvent: (cb) => {
     if (typeof cb !== "function") return () => {};
     listeners.add(cb);
@@ -40,5 +50,14 @@ contextBridge.exposeInMainWorld("nammaDesktop", {
     info: () => ipcRenderer.invoke("boot:info"),
     retry: () => ipcRenderer.invoke("boot:retry"),
     quit: () => ipcRenderer.invoke("boot:quit"),
+    connect: (opts) => ipcRenderer.invoke("boot:connect", opts),
+    sshDefaults: () => ipcRenderer.invoke("boot:ssh-defaults"),
+    back: () => ipcRenderer.invoke("boot:back"),
+    canGoBack: () => ipcRenderer.invoke("boot:can-go-back"),
+    pickKey: () => ipcRenderer.invoke("boot:pick-key"),
+    useLocal: () => ipcRenderer.invoke("boot:use-local"),
+    useHosted: () => ipcRenderer.invoke("boot:use-hosted"),
+    forgetHosted: () => ipcRenderer.invoke("boot:forget-hosted"),
+    change: () => ipcRenderer.invoke("boot:change"),
   },
 });

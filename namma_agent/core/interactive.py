@@ -141,6 +141,57 @@ def get_progress_sink() -> Optional[Callable[[str], None]]:
     return _PROGRESS.get()
 
 
+# Phase 8 — richer chat channels. A bridge may also expose:
+#   * an ACTIVITY sink: (event, payload) for tool_started / tool_finished, so a
+#     messenger can show one live "working on it" status line it edits in place;
+#   * an APPROVER: (tool, args) -> bool, an interactive yes/no round-trip in the
+#     chat (Telegram buttons) used for the owner when comms.approvals is "ask".
+_ACTIVITY: "contextvars.ContextVar[Optional[Callable[[str, dict], None]]]" = (
+    contextvars.ContextVar("namma_agent_activity", default=None)
+)
+_APPROVER: "contextvars.ContextVar[Optional[Callable[[str, dict], bool]]]" = (
+    contextvars.ContextVar("namma_agent_channel_approver", default=None)
+)
+
+
+def set_activity_sink(fn: Optional[Callable[[str, dict], None]]):
+    return _ACTIVITY.set(fn)
+
+
+def reset_activity_sink(token) -> None:
+    _ACTIVITY.reset(token)
+
+
+def get_activity_sink() -> Optional[Callable[[str, dict], None]]:
+    return _ACTIVITY.get()
+
+
+def set_channel_approver(fn: Optional[Callable[[str, dict], bool]]):
+    return _APPROVER.set(fn)
+
+
+def reset_channel_approver(token) -> None:
+    _APPROVER.reset(token)
+
+
+def get_channel_approver() -> Optional[Callable[[str, dict], bool]]:
+    return _APPROVER.get()
+
+
+# The prompt (the user's saved turn) the running main-agent turn answers, so
+# work it starts (sub-agent runs) can be grouped under that prompt in the UI.
+_PROMPT: "contextvars.ContextVar[Optional[dict]]" = contextvars.ContextVar(
+    "namma_agent_prompt", default=None)
+
+
+def set_current_prompt(turn_id, text: str = "") -> None:
+    _PROMPT.set({"turn_id": turn_id, "text": (text or "")[:300]} if turn_id else None)
+
+
+def get_current_prompt() -> Optional[dict]:
+    return _PROMPT.get()
+
+
 # Turn-local artifact recorder: media tools call this so generated diagrams/images/
 # simulations are tracked against the active learning topic. No-op when unset.
 _ARTIFACT_REC: "contextvars.ContextVar[Optional[Callable[[str, str, str], None]]]" = (
@@ -156,3 +207,33 @@ def record_artifact(kind: str, url: str, title: str = "") -> None:
     fn = _ARTIFACT_REC.get()
     if fn:
         fn(kind, url, title)
+
+
+# The project workspace folder of the in-flight Faber / Mensor turn (Phase 13).
+# Set by the build planner (core/coding_tree.py) so the coding tools — and the
+# crew sub-agents, which run in a copy of this context — resolve relative
+# paths against the project's folder.
+_WORKSPACE: "contextvars.ContextVar[Optional[str]]" = contextvars.ContextVar(
+    "namma_agent_workspace", default=None)
+
+
+def set_current_workspace(path: Optional[str]) -> None:
+    _WORKSPACE.set(path or None)
+
+
+def get_current_workspace() -> Optional[str]:
+    return _WORKSPACE.get()
+
+
+# The visible text of the in-flight turn so far (Phase 12). ask_question reads it
+# to refuse "give-away" checks whose answer is written in the explanation just
+# above them, and visual questions that re-attach the picture already shown.
+_TURN_TEXT: "contextvars.ContextVar[str]" = contextvars.ContextVar("namma_agent_turn_text", default="")
+
+
+def set_turn_text(text: str) -> None:
+    _TURN_TEXT.set(text or "")
+
+
+def get_turn_text() -> str:
+    return _TURN_TEXT.get()

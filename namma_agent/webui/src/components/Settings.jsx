@@ -15,6 +15,7 @@ import { WatchersTab } from "./settings/WatchersTab.jsx";
 import { LearningTab } from "./settings/LearningTab.jsx";
 import { StatusTab } from "./settings/StatusTab.jsx";
 import { MessagingTab } from "./settings/MessagingTab.jsx";
+import { DevicesTab } from "./settings/DevicesTab.jsx";
 import { SecurityTab } from "./settings/SecurityTab.jsx";
 import { NotificationsTab } from "./settings/NotificationsTab.jsx";
 import { PersonaTab } from "./settings/PersonaTab.jsx";
@@ -143,6 +144,7 @@ export default function Settings({ onClose, section, onSectionChange, theme, onT
                 {tab === "Notifications" && <NotificationsTab />}
 
                 {tab === "Messaging" && <MessagingTab form={form} />}
+                {tab === "Devices" && <DevicesTab />}
 
                 {tab === "MCP" && <McpTab />}
 

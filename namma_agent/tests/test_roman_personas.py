@@ -31,9 +31,12 @@ def test_persona_file_uses_name_placeholder_and_ships_a_portrait(pid):
     assert "{name}" in data["identity"]
     assert "Namma Agent" not in yaml.safe_dump(data)          # never hard-codes the assistant's name
     assert data["title"] and data["dos"] and data["donts"]
-    assert data["portrait"] == f"/brand/personas/{pid}.svg"
-    svg = (PORTRAITS / f"{pid}.svg").read_text(encoding="utf-8")
-    assert svg.startswith("<svg") and "Original art" in svg
+    # 2026-11-27: every Roman persona uses the owner's portrait as a
+    # theme-tinted engraving mask (make_persona_portraits.py).
+    assert data["portrait"] == f"/brand/personas/{pid}.png"
+    for suffix in ("", "-bold", "-fill"):
+        assert (PORTRAITS / f"{pid}{suffix}.png").is_file()
+    assert data["best_for"]
 
 
 @pytest.mark.parametrize("pid", ROMANS)
@@ -50,14 +53,16 @@ def test_rail_lists_the_romans_with_titles_and_portraits():
     assert set(ROMANS) <= set(rows)
     assert rows["core"]["name"] == "Aria" and rows["core"]["portrait"] is None
     assert rows["caesar"]["name"] == "Caesar" and rows["caesar"]["title"] == "Dictator"
-    assert rows["seneca"]["portrait"] == "/brand/personas/seneca.svg"
+    assert rows["seneca"]["portrait"] == "/brand/personas/seneca.png"
+    assert rows["cicero"]["best_for"].startswith("persuasive writing")
     assert all(rows[p]["source"] == "builtin" for p in ROMANS)
 
 
 def test_portrait_urls_are_restricted_to_bundled_coins():
     assert persona._portrait("/brand/personas/caesar.svg") == "/brand/personas/caesar.svg"
+    assert persona._portrait("/brand/personas/seneca.png") == "/brand/personas/seneca.png"
     for bad in ("https://evil.example/x.svg", "/brand/personas/../../secret.svg",
-                "javascript:alert(1)", "/brand/personas/caesar.png", "", None):
+                "javascript:alert(1)", "/brand/personas/caesar.gif", "/brand/x.png", "", None):
         assert persona._portrait(bad) is None
 
 
@@ -81,9 +86,9 @@ def test_switching_to_a_roman_persona_over_the_api(monkeypatch, tmp_path):
     client = TestClient(create_app(svc))
     listed = client.get("/api/personas").json()
     caesar = next(p for p in listed["personas"] if p["id"] == "caesar")
-    assert caesar["portrait"] == "/brand/personas/caesar.svg" and caesar["title"] == "Dictator"
+    assert caesar["portrait"] == "/brand/personas/caesar.png" and caesar["title"] == "Dictator"
     assert client.post("/api/persona", json={"id": "caesar"}).json() == {"persona": "caesar"}
     assert svc.persona.id == "caesar"
     assert "Gaius Julius Caesar" in svc.persona.system_prompt()
     spec = client.get("/api/personas/caesar").json()["persona"]
-    assert spec["portrait"] == "/brand/personas/caesar.svg"
+    assert spec["portrait"] == "/brand/personas/caesar.png"

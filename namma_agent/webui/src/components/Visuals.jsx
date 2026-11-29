@@ -1,5 +1,7 @@
 import { createContext, memo, useContext, useEffect, useId, useRef, useState } from "react";
 import { reportRenderError } from "../api.js";
+import { IconArrowsMaximize, IconCode, IconPhoto } from "@tabler/icons-react";
+import { viewImage } from "./ImageViewer.jsx";
 
 // Inline visuals in chat messages (Phase 4):
 //   ```mermaid  → diagram, rendered client-side (mermaid, securityLevel "strict")
@@ -51,18 +53,51 @@ function loadMermaid() {
 
 const isDark = () => document.documentElement.classList.contains("dark");
 
+// Rendered diagrams, by theme + source: switching chats re-mounts every message,
+// and re-rendering each diagram (placeholder → SVG) made the chat flicker.
+const SVG_CACHE = new Map();
+const SVG_CACHE_MAX = 200;
+const cacheKey = (code) => `${isDark() ? "d" : "l"}|${code}`;
+export function _clearDiagramCache() { SVG_CACHE.clear(); }
+
+// Models often write A[Brew (5 min)] — parentheses inside a [...] label are a
+// mermaid syntax error. A failed diagram is retried once with such labels quoted
+// (A["Brew (5 min)"]); a diagram that parses is never changed. Same rule on Android.
+export function quoteMermaidLabels(code) {
+  return code.replace(/(\b[A-Za-z0-9_]+)\[(?!["(/\\])([^\]\n"]*[()][^\]\n"]*)\]/g,
+    (m, id, label) => `${id}["${label.replace(/"/g, "#quot;")}"]`);
+}
+
 export const MermaidBlock = memo(function MermaidBlock({ code }) {
-  const [svg, setSvg] = useState("");
+  const [svg, setSvg] = useState(() => SVG_CACHE.get(cacheKey(code)) || "");
   const [error, setError] = useState(null);
+  const figRef = useRef(null);
   const id = "m" + useId().replace(/[^a-zA-Z0-9]/g, "");
   const report = useReport("mermaid", code);
   useEffect(() => {
+    const key = cacheKey(code);
+    if (SVG_CACHE.has(key)) { setSvg(SVG_CACHE.get(key)); return undefined; }
     let live = true;
     loadMermaid().then(async (mermaid) => {
-      mermaid.initialize({ startOnLoad: false, securityLevel: "strict",
+      // Plain SVG <text> labels, not HTML in <foreignObject>: an HTML label with
+      // <br> isn't valid XML, so the diagram couldn't be opened as an image
+      // (zoom showed a broken icon) or copied (2026-11-27).
+      mermaid.initialize({ startOnLoad: false, securityLevel: "strict", htmlLabels: false,
+                           flowchart: { htmlLabels: false },
                            theme: isDark() ? "dark" : "default", fontFamily: "inherit" });
       try {
-        const { svg: out } = await mermaid.render(id, code);
+        let out;
+        try {
+          ({ svg: out } = await mermaid.render(id, code));
+        } catch (first) {
+          document.getElementById("d" + id)?.remove();
+          const fixed = quoteMermaidLabels(code);
+          if (fixed === code) throw first;
+          try { ({ svg: out } = await mermaid.render(id + "q", fixed)); }
+          catch { document.getElementById("d" + id + "q")?.remove(); throw first; }
+        }
+        if (SVG_CACHE.size >= SVG_CACHE_MAX) SVG_CACHE.delete(SVG_CACHE.keys().next().value);
+        SVG_CACHE.set(key, out);
         if (live) setSvg(out);
       } catch (e) {
         document.getElementById("d" + id)?.remove();   // mermaid leaves an error node behind
@@ -74,12 +109,91 @@ export const MermaidBlock = memo(function MermaidBlock({ code }) {
   if (error) return <Fallback source={code} error={error} lang="diagram" />;
   if (!svg) return <Placeholder label="Rendering diagram" />;
   return (
-    <figure className="my-2 overflow-x-auto rounded-xl border border-border bg-white dark:bg-night-soft p-3"
-            aria-label="Diagram"
-            // securityLevel "strict" makes mermaid sanitize the SVG (DOMPurify).
-            dangerouslySetInnerHTML={{ __html: svg }} />
+    <div className="group/diagram relative my-2">
+      <DiagramToolbar svg={svg} code={code} figRef={figRef} />
+      <figure ref={figRef} className="overflow-x-auto rounded-xl border border-border bg-white dark:bg-night-soft p-3 cursor-zoom-in"
+              aria-label="Diagram" title="Click to zoom" data-testid="diagram"
+              onClick={() => viewImage(svgDataUrl(exportSvg(figRef.current, svg)), "Diagram")}
+              // securityLevel "strict" makes mermaid sanitize the SVG (DOMPurify).
+              dangerouslySetInnerHTML={{ __html: svg }} />
+    </div>
   );
 }, (a, b) => a.code === b.code);
+
+// ── diagram toolbar (2026-11-27): copy the source, copy a PNG, zoom ─────────
+
+// Well-formed, standalone SVG for an <img> or a canvas: serialise the rendered
+// element (XMLSerializer closes every tag and adds the namespaces) rather than
+// reusing the HTML string mermaid returned.
+export function exportSvg(figureEl, fallback = "") {
+  const el = figureEl && figureEl.querySelector && figureEl.querySelector("svg");
+  if (!el || typeof XMLSerializer === "undefined") return fallback;
+  const clone = el.cloneNode(true);
+  clone.setAttribute("xmlns", "http://www.w3.org/2000/svg");
+  clone.setAttribute("xmlns:xlink", "http://www.w3.org/1999/xlink");
+  return new XMLSerializer().serializeToString(clone);
+}
+
+export function svgDataUrl(svg) {
+  return "data:image/svg+xml;charset=utf-8," + encodeURIComponent(svg);
+}
+
+// The SVG's own size (mermaid sets width="100%"; the viewBox has the real one).
+export function svgSize(svg) {
+  const vb = /viewBox="([\d.\s-]+)"/.exec(svg || "");
+  if (vb) {
+    const [, , w, h] = vb[1].trim().split(/\s+/).map(Number);
+    if (w > 0 && h > 0) return { w, h };
+  }
+  return { w: 800, h: 600 };
+}
+
+// Render the SVG to a PNG blob at 2x on a white page (what a pasted diagram
+// should look like in a doc or chat).
+export async function svgToPngBlob(svg, scale = 2) {
+  const { w, h } = svgSize(svg);
+  const sized = svg.replace(/<svg\b([^>]*)>/, (m, attrs) =>
+    `<svg${attrs.replace(/\s(width|height)="[^"]*"/g, "")} width="${w}" height="${h}">`);
+  const img = new Image();
+  img.decoding = "async";
+  await new Promise((resolve, reject) => { img.onload = resolve; img.onerror = reject; img.src = svgDataUrl(sized); });
+  const canvas = document.createElement("canvas");
+  canvas.width = Math.ceil(w * scale); canvas.height = Math.ceil(h * scale);
+  const ctx = canvas.getContext("2d");
+  ctx.fillStyle = "white"; ctx.fillRect(0, 0, canvas.width, canvas.height);
+  ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+  return await new Promise((resolve) => canvas.toBlob(resolve, "image/png"));
+}
+
+function DiagramToolbar({ svg, code, figRef }) {
+  const current = () => exportSvg(figRef?.current, svg);
+  const [note, setNote] = useState("");
+  const flash = (t) => { setNote(t); setTimeout(() => setNote(""), 1600); };
+  async function copyCode() {
+    try { await navigator.clipboard.writeText("```mermaid\n" + code.trim() + "\n```"); flash("Code copied"); }
+    catch { flash("Copy blocked"); }
+  }
+  async function copyImage() {
+    try {
+      const blob = await svgToPngBlob(current());
+      await navigator.clipboard.write([new ClipboardItem({ "image/png": blob })]);
+      flash("Image copied");
+    } catch { flash("Couldn't copy the image"); }
+  }
+  const btn = "inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-2xs text-fg-muted hover:text-fg hover:bg-surface-hover";
+  return (
+    <div role="toolbar" aria-label="Diagram actions"
+         className="absolute right-2 top-2 z-10 flex items-center gap-0.5 rounded-lg border border-border bg-surface-raised/95 px-1 py-0.5 shadow-soft opacity-0 group-hover/diagram:opacity-100 focus-within:opacity-100 transition-opacity">
+      {note && <span role="status" className="px-1 text-2xs text-success">{note}</span>}
+      <button type="button" className={btn} onClick={copyCode} aria-label="Copy the diagram's code">
+        <IconCode size={13} aria-hidden="true" />Code</button>
+      <button type="button" className={btn} onClick={copyImage} aria-label="Copy the diagram as an image">
+        <IconPhoto size={13} aria-hidden="true" />Image</button>
+      <button type="button" className={btn} onClick={() => viewImage(svgDataUrl(current()), "Diagram")} aria-label="Open the diagram in the zoom viewer">
+        <IconArrowsMaximize size={13} aria-hidden="true" />Zoom</button>
+    </div>
+  );
+}
 
 // ── chart ─────────────────────────────────────────────────────────────────────
 

@@ -4,6 +4,7 @@ import Logo from "./Logo.jsx";
 import Markdown from "./Markdown.jsx";
 import ReadAloud from "./ReadAloud.jsx";
 import { copyText } from "../clipboard.js";
+import { ChatSendContext } from "../chatContexts.js";
 import { IconCheck, IconCopy } from "@tabler/icons-react";
 
 const fmtTime = (at) => {
@@ -93,14 +94,22 @@ function TurnStats({ meta }) {
 // Memoised (Phase 6): while a reply streams, only the message whose props
 // changed re-renders; earlier messages keep their parsed markdown. Message
 // objects are immutable in the store, so a shallow prop compare is exact.
+// Only a message that just arrived fades in. History and messages re-mounted
+// by switching chats appear at once (the replayed animation was a flicker).
+export const isFresh = (msg, now = Date.now()) => !msg.dbId && typeof msg.at === "number" && now - msg.at < 4000;
+
 function Message(msg) {
   const { role, content, attachments, at, meta, steps } = msg;
+  const rise = isFresh(msg) ? "animate-rise" : "";
   const isUser = role === "user";
   const isError = role === "error";
   const time = fmtTime(at);
   const actions = useContext(MessageActionsContext);
   const [editing, setEditing] = useState(false);
 
+  if (isUser && typeof content === "string" && content.startsWith("[answer q=")) {
+    return <AnswerBubble id={msg.id} content={content} time={time} rise={rise} />;
+  }
   if (isUser) {
     if (editing) {
       return (
@@ -111,7 +120,7 @@ function Message(msg) {
       );
     }
     return (
-      <div className="group flex flex-col items-end animate-rise">
+      <div id={`msg-${msg.id}`} data-msg-role="user" className={`group flex flex-col items-end ${rise} scroll-mt-16`}>
         <div className="max-w-[80%] rounded-2xl rounded-br-md bg-accent-wash/85 backdrop-blur-sm border border-border/80 px-4 py-2.5 text-prose leading-relaxed whitespace-pre-wrap">
           {content}
           {attachments?.length > 0 && (
@@ -134,7 +143,7 @@ function Message(msg) {
   }
 
   return (
-    <div className="group flex gap-3 animate-rise">
+    <div id={`msg-${msg.id}`} className={`group flex gap-3 ${rise} scroll-mt-16`}>
       <div className="mt-0.5 h-7 w-7 shrink-0 grid place-items-center"><Logo size={26} /></div>
       <div className="flex-1 min-w-0">
         {!isError && steps?.length > 0 && <Activity items={steps} />}
@@ -143,7 +152,10 @@ function Message(msg) {
             {content}
           </div>
         ) : content ? (
-          <Markdown>{content}</Markdown>
+          <>
+            <Markdown>{content}</Markdown>
+            {msg.isLastAssistant && <QuickReplies content={content} />}
+          </>
         ) : (
           <span className="inline-block h-4 w-2 bg-ink-faint animate-blink rounded-sm" />
         )}
@@ -155,6 +167,72 @@ function Message(msg) {
           {!isError && <Actions msg={msg} />}
         </div>
       </div>
+    </div>
+  );
+}
+
+// Phase 12: quick-reply buttons under the latest reply — from a ```replies fence
+// (["I'm ready", …]), or, for module intros saved before the fence existed, the
+// "say “I'm ready”" invitation. Hidden while a turn runs.
+export function extractReplies(content) {
+  const m = /```replies\s*\n([\s\S]*?)```/.exec(content || "");
+  if (m) {
+    try {
+      const list = JSON.parse(m[1]);
+      if (Array.isArray(list)) return list.map(String).filter(Boolean).slice(0, 4);
+    } catch { /* fall through */ }
+  }
+  if (/say \*\*“I'm ready”\*\*/.test(content || "")) return ["I'm ready"];
+  return [];
+}
+
+function QuickReplies({ content }) {
+  const send = useContext(ChatSendContext);
+  const actions = useContext(MessageActionsContext);
+  const replies = extractReplies(content);
+  if (!send || !replies.length || actions?.busy) return null;
+  return (
+    <div className="mt-3 flex flex-wrap gap-2" data-testid="quick-replies">
+      {replies.map((r, i) => (
+        <button key={r} type="button" onClick={() => send(r)}
+                className={i === 0
+                  ? "px-4 py-1.5 rounded-full bg-brand text-white text-sm font-medium hover:bg-brand-deep"
+                  : "px-4 py-1.5 rounded-full border border-border text-sm text-fg-soft hover:border-brand hover:text-fg"}>
+          {r}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+// Phase 12: an answer sent from a question card ("[answer q=ID] {json}") shows
+// as a compact answer chip — the card itself shows the full question.
+const CONF_LABEL = { low: "guessing", medium: "fairly sure", high: "certain" };
+export function parseAnswer(content) {
+  const m = /^\[answer q=(q[\w-]+)\]\s*([\s\S]*)$/i.exec(content || "");
+  if (!m) return null;
+  let body = {};
+  try { body = JSON.parse(m[2]); } catch { body = { response: m[2] }; }
+  const r = body.response;
+  const text = Array.isArray(r)
+    ? r.map((x) => (typeof x === "number" ? String.fromCharCode(65 + x) : String(x))).join(", ")
+    // A choice arrives as its option index (numbers typed into a numeric
+    // field arrive as strings), so an integer here is option A, B, C…
+    : typeof r === "number" && Number.isInteger(r) && r >= 0 && r < 26
+      ? String.fromCharCode(65 + r) : String(r ?? "");
+  return { qid: m[1], text, confidence: body.confidence || "" };
+}
+
+function AnswerBubble({ id, content, time, rise }) {
+  const a = parseAnswer(content);
+  return (
+    <div id={`msg-${id}`} data-msg-role="user" className={`flex flex-col items-end ${rise} scroll-mt-16`}>
+      <div className="max-w-[80%] rounded-2xl rounded-br-md bg-accent-wash/85 border border-border/80 px-4 py-2 text-sm">
+        <span className="text-2xs uppercase tracking-wider text-fg-subtle mr-2">Answer</span>
+        <span className="text-prose whitespace-pre-wrap">{a?.text || "(sent)"}</span>
+        {a?.confidence && <span className="ml-2 text-xs text-fg-subtle">· {CONF_LABEL[a.confidence] || a.confidence}</span>}
+      </div>
+      {time && <div className="mt-1 mr-1 text-2xs text-fg-subtle">{time}</div>}
     </div>
   );
 }

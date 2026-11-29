@@ -41,7 +41,11 @@ def _apply_server_config(config: dict) -> None:
     _HOST, _PORT = server_bind(config)
     _URL = f"http://127.0.0.1:{_PORT}"
     os.environ.setdefault("NAMMA_APP_URL", _URL)  # toast actions open this
-    if _HOST not in ("127.0.0.1", "localhost", "::1") and not auth_token(config):
+    from namma_agent.server.gateway_api import remote_requires_key
+    if _HOST not in ("127.0.0.1", "localhost", "::1") and not auth_token(config)             and remote_requires_key(config):
+        logger.info("[app] server binds %s; callers other than this machine need a paired "
+                    "device key (namma devices pair).", _HOST)
+    elif _HOST not in ("127.0.0.1", "localhost", "::1") and not auth_token(config):
         logger.warning(
             "[app] server binds %s with NO auth token — anyone who can reach "
             "this machine can drive the agent. Set server.auth_token (or "

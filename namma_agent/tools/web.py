@@ -38,35 +38,70 @@ class _TextExtractor(html.parser.HTMLParser):
     # that otherwise pads bulk extraction with noise.
     _SKIP = {
         "script", "style", "noscript", "head", "nav", "footer",
-        "header", "aside", "form", "button", "svg", "iframe", "template",
+        "header", "aside", "form", "button", "svg", "iframe", "template", "dialog",
     }
+    # ARIA landmarks that are page furniture, and elements hidden from readers.
+    _SKIP_ROLES = {"navigation", "banner", "contentinfo", "complementary", "search", "dialog", "alert"}
+    _VOID = {"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta",
+             "param", "source", "track", "wbr"}
 
     def __init__(self):
         super().__init__()
         self._parts: list[str] = []
+        self._main_parts: list[str] = []
         self._skip_depth = 0
+        self._main_depth = 0
+        self._stack: list[tuple[str, bool, bool]] = []   # (tag, skips, is_main)
         self._links: list[str] = []
 
     def handle_starttag(self, tag, attrs):
-        if tag in self._SKIP:
+        if tag in self._VOID:
+            if tag == "a":
+                pass
+            return
+        a = dict(attrs)
+        role = (a.get("role") or "").lower()
+        hidden = "hidden" in a or (a.get("aria-hidden") or "").lower() == "true"
+        skips = tag in self._SKIP or role in self._SKIP_ROLES or hidden
+        is_main = tag in ("main", "article") or role == "main"
+        self._stack.append((tag, skips, is_main))
+        if skips:
             self._skip_depth += 1
+        if is_main:
+            self._main_depth += 1
         if tag == "a":
-            href = dict(attrs).get("href", "")
+            href = a.get("href", "")
             if href.startswith("http"):
                 self._links.append(href)
 
     def handle_endtag(self, tag):
-        if tag in self._SKIP and self._skip_depth > 0:
-            self._skip_depth -= 1
+        if tag in self._VOID:
+            return
+        # Pop to the matching open tag (HTML in the wild leaves tags unclosed).
+        for i in range(len(self._stack) - 1, -1, -1):
+            if self._stack[i][0] == tag:
+                for _t, skips, is_main in self._stack[i:]:
+                    if skips and self._skip_depth > 0:
+                        self._skip_depth -= 1
+                    if is_main and self._main_depth > 0:
+                        self._main_depth -= 1
+                del self._stack[i:]
+                return
 
     def handle_data(self, data):
         if self._skip_depth == 0:
             stripped = data.strip()
             if stripped:
                 self._parts.append(stripped)
+                if self._main_depth > 0:
+                    self._main_parts.append(stripped)
 
     def get_text(self) -> str:
-        return " ".join(self._parts)
+        # The page's own content region when it has one (GitHub, docs sites):
+        # without it, site chrome ("Skip to content… You signed in with another
+        # tab…") used up the extract budget before the content began.
+        main = " ".join(self._main_parts)
+        return main if len(main) >= 200 else " ".join(self._parts)
 
     def get_links(self) -> list[str]:
         return self._links
@@ -211,6 +246,9 @@ def _extract(args: dict) -> ToolResult:
         text = text[:cap] + "…"
     if not text:
         return ToolResult(ok=True, content="(page had no readable text)")
+    # Every extract names its page, so a claim can be tied to the exact URL
+    # that supports it (provenance survives in the model's context).
+    text = f"[page: {url}]\n{text}"
     # Phase 1b: screen fetched pages for prompt injection — flagged content is
     # wrapped (never dropped) so browsing keeps working while the model and the
     # Activity strip both see the ⚠ marker.

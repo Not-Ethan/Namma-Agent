@@ -78,6 +78,14 @@ _MEDIA_DIR = _data_dir() / "media"
 _WEBUI_DIST = Path(__file__).resolve().parent.parent / "webui" / "dist"
 
 
+class WhatsAppBody(BaseModel):
+    mode: str = ""
+    action: str = "start"
+    phone: str = ""
+    number: str = ""
+    text: str = ""
+
+
 class PersonaBody(BaseModel):
     id: str
 
@@ -359,6 +367,12 @@ def _path_chat_intro(topic: dict) -> str:
     return "\n".join(lines)
 
 
+# Quick-reply buttons under a module's opening message: a ```replies fence the
+# chat renders as buttons on the latest reply only (Phase 12).
+_REPLIES_START = '\n```replies\n["I\'m ready", "What will I learn in this module?"]\n```'
+_REPLIES_CONTINUE = '\n```replies\n["I\'m ready", "Recap what we covered"]\n```'
+
+
 def _module_intro(topic: Optional[dict], module: Optional[dict]) -> str:
     """A warm, specific opening line for a brand-new module chat (no model call)."""
     topic = topic or {}
@@ -377,8 +391,9 @@ def _module_intro(topic: Optional[dict], module: Optional[dict]) -> str:
         lines.append(f"\nHere's what this part covers: {summary}")
     lines.append(
         "\nI'll teach it step by step — simple real-life examples, a diagram or two, and a "
-        "quick check so it really sticks. Whenever you're ready, just say **“I'm ready”** "
+        "quick check so it really sticks. Whenever you're ready, tap **I'm ready** "
         "(or ask me anything) and we'll begin.")
+    lines.append(_REPLIES_START)
     return "\n".join(lines)
 
 
@@ -396,8 +411,9 @@ def _switch_intro(topic: Optional[dict], module: Optional[dict],
         lines.append("\n**Where we are so far:**\n" + recap.strip())
     else:
         lines.append(f"\nWe're just getting going on **{mtitle}**.")
-    lines.append("\nReady to keep going? Say **“I'm ready”** (or ask me anything) and we'll "
+    lines.append("\nReady to keep going? Tap **I'm ready** (or ask me anything) and we'll "
                  "continue from here.")
+    lines.append(_REPLIES_CONTINUE)
     return "\n".join(lines)
 
 
@@ -450,6 +466,14 @@ def _restore_turns(db, session_id: str) -> list[dict]:
     return out
 
 
+def _room_info(service, session_id: str) -> dict:
+    from namma_agent.server.rooms_api import room_info
+    try:
+        return room_info(service, session_id)
+    except Exception:  # noqa: BLE001 — never break loading a chat
+        return {}
+
+
 def create_app(service: Optional[NammaAgentService] = None) -> FastAPI:
     service = service or NammaAgentService()
     app = FastAPI(title="Namma Agent")
@@ -478,11 +502,15 @@ def create_app(service: Optional[NammaAgentService] = None) -> FastAPI:
         from namma_agent.config import auth_token
         return auth_token(service.config)
 
-    def _token_ok(supplied: Optional[str]) -> bool:
-        import hmac
-        expected = _auth_token()
-        return (not expected) or bool(
-            supplied and hmac.compare_digest(supplied.strip(), expected))
+    from namma_agent.server.gateway_api import (
+        PUBLIC_PATHS,
+        authorize,
+        client_address,
+        device_may_call,
+        is_remote,
+        register_gateway_routes,
+        supplied_token,
+    )
 
     @app.middleware("http")
     async def _require_token(request: Request, call_next):
@@ -498,15 +526,22 @@ def create_app(service: Optional[NammaAgentService] = None) -> FastAPI:
         # site, which can't carry the token. They're guarded by their own
         # single-use, 10-minute nonce in the path instead (core/oauth.py).
         oauth_callback = bool(re.match(r"^/api/oauth/[a-z0-9_-]+/callback(/|$)", path))
-        if _auth_token() and guarded and path != "/api/health" and not oauth_callback:
-            supplied = request.headers.get("x-namma-token") or \
-                request.query_params.get("token")
-            authz = request.headers.get("authorization", "")
-            if not supplied and authz.lower().startswith("bearer "):
-                supplied = authz[7:]
-            if not _token_ok(supplied):
-                from fastapi.responses import JSONResponse
+        if guarded and path not in PUBLIC_PATHS and not oauth_callback:
+            # Phase 8: the master token OR a linked device's own key. Without a
+            # master token, local callers pass and remote ones pass only until
+            # the first device is linked (see gateway_api.authorize).
+            principal = authorize(
+                service, _auth_token(),
+                supplied_token(request.headers, request.query_params),
+                is_remote(request.client, request.headers),
+                client_address(request.client, request.headers))
+            from fastapi.responses import JSONResponse
+            if principal is None:
                 return JSONResponse({"error": "unauthorized"}, status_code=401)
+            if principal["kind"] == "device" and not device_may_call(path):
+                return JSONResponse({"error": "not allowed from a linked device"},
+                                    status_code=403)
+            request.state.principal = principal
         return await call_next(request)
 
     @app.get("/api/health")
@@ -545,60 +580,81 @@ def create_app(service: Optional[NammaAgentService] = None) -> FastAPI:
 
     @app.get("/webhooks/whatsapp")
     def whatsapp_verify(request: Request):
-        """Meta's webhook verification handshake (echo hub.challenge when the token matches)."""
-        bridge = service.comms.webhook_bridge("whatsapp") if service.comms else None
+        """Meta's webhook verification handshake: echo hub.challenge when the
+        verify token matches. Answers even while the gateway is stopped, so the
+        webhook can be registered in the Meta app before the first start."""
+        from namma_agent.comms.whatsapp import verify_handshake
         q = request.query_params
-        challenge = bridge.verify(q.get("hub.mode", ""), q.get("hub.verify_token", ""),
-                                  q.get("hub.challenge", "")) if bridge else None
+        challenge = verify_handshake(q.get("hub.mode", ""), q.get("hub.verify_token", ""),
+                                     q.get("hub.challenge", ""))
         if challenge is None:
             return Response(status_code=403)
         return Response(content=challenge, media_type="text/plain")
 
     @app.post("/webhooks/whatsapp")
     async def whatsapp_webhook(request: Request):
-        from namma_agent.comms.whatsapp import extract_texts
+        """Cloud API messages. With NAMMA_WHATSAPP_APP_SECRET set, the request
+        must carry Meta's X-Hub-Signature-256; only NAMMA_WHATSAPP_TO may drive
+        the agent (anyone else who messages the business number is ignored)."""
+        import os as _os
+
+        from namma_agent.comms.whatsapp import extract_messages, valid_signature
+        raw = await request.body()
+        if not valid_signature(_os.environ.get("NAMMA_WHATSAPP_APP_SECRET", ""), raw,
+                               request.headers.get("X-Hub-Signature-256", "")):
+            return Response(status_code=401)
         try:
-            payload = json.loads(await request.body() or b"{}")
+            payload = json.loads(raw or b"{}")
         except Exception:  # noqa: BLE001
             payload = {}
-        for text in extract_texts(payload):
-            _dispatch_inbound("whatsapp", text)
+        bridge = service.comms.webhook_bridge("whatsapp") if service.comms else None
+        for sender, text in extract_messages(payload):
+            if bridge is not None and hasattr(bridge, "handle_message"):
+                threading.Thread(target=bridge.handle_message, args=(sender, text), daemon=True).start()
         return {"ok": True}
 
+    # -- WhatsApp panel (redesign 2026-11-27) ---------------------------------
+
+    @app.get("/api/whatsapp/status")
+    def whatsapp_status():
+        """The selected backend and its live state (QR link steps or Cloud API config)."""
+        return service.whatsapp_status()
+
+    @app.post("/api/whatsapp/mode")
+    def whatsapp_mode_set(body: WhatsAppBody):
+        return service.whatsapp_set_mode(body.mode)
+
+    @app.post("/api/whatsapp/number")
+    def whatsapp_number_set(body: WhatsAppBody):
+        return service.whatsapp_set_number(body.number)
+
+    @app.post("/api/whatsapp/link")
+    def whatsapp_link(body: WhatsAppBody):
+        """QR session: start | retry | relink | unlink | stop (phone → pairing code)."""
+        return service.whatsapp_link(body.action, body.phone)
+
+    @app.post("/api/whatsapp/verify")
+    def whatsapp_verify_cloud():
+        return service.whatsapp_verify()
+
+    @app.post("/api/whatsapp/test")
+    def whatsapp_test(body: WhatsAppBody):
+        return service.whatsapp_test(body.text)
+
+    # Older UIs: the QR status and Reconnect endpoints.
     @app.get("/api/whatsapp/qr")
     def whatsapp_qr():
-        """Link status for the QR (personal-number) WhatsApp backend. The Settings
-        UI polls this: while unlinked it returns a QR data URI to scan; once the
-        phone links the session, ``linked`` flips true and ``qr`` clears."""
-        from namma_agent.comms.whatsapp_qr import (
-            WhatsAppQRChannel,
-            _neonize_installed,
-            whatsapp_mode,
-        )
-
-        if whatsapp_mode() != "qr":
-            # Backend not applied on the server yet (the setting needs Save + a
-            # gateway (re)start). Report neonize separately so the UI guides right.
+        st = service.whatsapp_status()
+        if st["mode"] != "qr":
+            from namma_agent.comms.whatsapp_qr import _neonize_installed
             return {"mode": "cloud", "available": False, "neonize": _neonize_installed(),
                     "linked": False, "qr": None}
-        ch = service.comms.whatsapp if service.comms else None
-        if isinstance(ch, WhatsAppQRChannel):
-            return ch.status()
-        # QR mode selected but the gateway isn't running yet (channel not built).
-        return WhatsAppQRChannel().status()
+        return st["qr"]
 
     @app.post("/api/whatsapp/qr/relink")
     def whatsapp_relink():
-        """Reconnect: log the current WhatsApp session out and re-establish so a
-        fresh QR is issued (to link a different phone or recover a dropped link)."""
-        from namma_agent.comms.whatsapp_qr import WhatsAppQRChannel, whatsapp_mode
-
-        if whatsapp_mode() != "qr":
-            return {"ok": False, "error": "WhatsApp backend is not set to QR mode."}
-        ch = service.comms.whatsapp if service.comms else None
-        if not isinstance(ch, WhatsAppQRChannel):
-            return {"ok": False, "error": "Start the messaging gateway first, then reconnect."}
-        return {"ok": ch.relink()}
+        r = service.whatsapp_link("relink")
+        return {"ok": r.get("ok", False), **({"error": r["error"]} if r.get("error") else {})}
 
     @app.post("/webhooks/slack")
     async def slack_webhook(request: Request):
@@ -832,6 +888,10 @@ def create_app(service: Optional[NammaAgentService] = None) -> FastAPI:
         # in that project, never in the global recent list.
         return {"sessions": service.db.list_sessions(project_id="")}
 
+    def _live_turn(session_id: str):
+        tracker = getattr(app.state, "live_turns", None)
+        return tracker.get(session_id) if tracker is not None else None
+
     @app.get("/api/sessions/{session_id}")
     def session_history(session_id: str):
         # Include the chat's "home" (project or learning topic) so the chat view can
@@ -852,7 +912,8 @@ def create_app(service: Optional[NammaAgentService] = None) -> FastAPI:
                 plan = t.get("plan") or []
                 mod = next((m for m in plan
                             if m.get("session_id") == session_id), None)
-                topic = {"id": t["id"], "title": t["title"], "module": (mod or {}).get("title")}
+                topic = {"id": t["id"], "title": t["title"], "module": (mod or {}).get("title"),
+                         "module_id": (mod or {}).get("id")}
                 # If this module's lesson is finished, carry the "module complete →
                 # continue" info so the chat view can re-derive the card on every
                 # load. The live `learning_progress` event is transient (lost on
@@ -877,7 +938,14 @@ def create_app(service: Optional[NammaAgentService] = None) -> FastAPI:
                 "title": (meta.get("title") or "").strip(),
                 # The agent's live TODO plan (in-memory) so the panel above the
                 # message bar survives a reload while the server is up.
-                "todos": todos_for(session_id)}
+                "todos": todos_for(session_id),
+                # The turn still running in this chat (text so far, thinking, tool
+                # steps, pending approvals), so a client that opens the chat
+                # mid-turn sees its progress — None once it has finished.
+                "live": _live_turn(session_id),
+                # Phase 12-13: the locked room agent that owns this chat, and the
+                # answered/graded state of its question cards.
+                **_room_info(service, session_id)}
 
     @app.get("/api/sessions/{session_id}/export")
     def export_session(session_id: str):
@@ -1289,7 +1357,8 @@ def create_app(service: Optional[NammaAgentService] = None) -> FastAPI:
                     "NAMMA_DISCORD_CHANNEL_ID", "NAMMA_SLACK_WEBHOOK_URL",
                     "NAMMA_SLACK_APP_TOKEN", "NAMMA_SLACK_BOT_TOKEN",
                     "NAMMA_WHATSAPP_MODE", "NAMMA_WHATSAPP_TOKEN", "NAMMA_WHATSAPP_PHONE_ID",
-                    "NAMMA_WHATSAPP_TO", "NAMMA_WHATSAPP_VERIFY_TOKEN", "NAMMA_SIGNAL_API_URL",
+                    "NAMMA_WHATSAPP_TO", "NAMMA_WHATSAPP_VERIFY_TOKEN", "NAMMA_WHATSAPP_APP_SECRET",
+                    "NAMMA_SIGNAL_API_URL",
                     "NAMMA_SIGNAL_NUMBER", "NAMMA_SIGNAL_RECIPIENT", "NAMMA_SLACK_SIGNING_SECRET"]
         return {
             "config": load_config(),
@@ -1652,7 +1721,14 @@ def create_app(service: Optional[NammaAgentService] = None) -> FastAPI:
             turn_id = int(body.get("from_turn_id"))
         except (TypeError, ValueError) as exc:
             raise HTTPException(status_code=400, detail="from_turn_id is required") from exc
+        since = service.db.turn_created_at(session_id, turn_id)
         removed = service.db.delete_turns_from(session_id, turn_id)
+        # A lesson rewinds with its chat: the deleted turns' answers, questions and
+        # lesson-state changes are undone (Phase 12, owner report 2026-11-28).
+        try:
+            service.db.rewind_learning(session_id, since or "")
+        except Exception:  # noqa: BLE001 — never block a rewind over lesson state
+            pass
         event_log.publish({"type": "history_changed", "session_id": session_id})
         return {"ok": True, "removed": removed}
 
@@ -1912,7 +1988,15 @@ def create_app(service: Optional[NammaAgentService] = None) -> FastAPI:
     def configured_providers():
         """The user's named provider connections (for the Providers tab and the
         provider picker in the Models tab)."""
-        return {"providers": service.configured_providers()}
+        # key_set: whether the connection's key is available (in the
+        # environment or the vault), so every client (web, phone) shows the
+        # same "key saved" state without a second round trip.
+        import os as _os
+        rows = []
+        for p in service.configured_providers():
+            env = (p.get("api_key_env") or "").strip()
+            rows.append({**p, "key_set": bool(env and _os.environ.get(env))})
+        return {"providers": rows}
 
     @app.post("/api/configured_providers")
     def save_configured_providers(body: ConfiguredProvidersBody):
@@ -2034,8 +2118,13 @@ def create_app(service: Optional[NammaAgentService] = None) -> FastAPI:
     # started it (the client may reconnect and resume), and asyncio only keeps
     # weak references to tasks — an unreferenced one can be collected mid-run.
     turn_tasks: set = set()
+    # Each running turn's progress so far, for a client that opens the chat mid-turn.
+    from namma_agent.server.live_turns import LiveTurns
+    live_turns = LiveTurns()
+    app.state.live_turns = live_turns
 
     def publish(item: dict) -> dict:
+        live_turns.feed(item)
         return event_log.publish(item)
 
     def sink(event: str, payload: dict):
@@ -2092,7 +2181,8 @@ def create_app(service: Optional[NammaAgentService] = None) -> FastAPI:
             return None
 
     async def run_turn(text: str, session_id: Optional[str], mode: str,
-                       client_ref: Optional[str], model: Optional[str] = None):
+                       client_ref: Optional[str], model: Optional[str] = None,
+                       turn_ref: Optional[str] = None):
         # Resolve the session id up front so every event of this turn — tokens
         # included — is tagged with it. New chats (no session_id) get a fresh
         # session row here, bound to the chosen model; the client maps its
@@ -2113,23 +2203,38 @@ def create_app(service: Optional[NammaAgentService] = None) -> FastAPI:
         if lock.locked():
             # Visible "queued" state: this prompt waits for the turn that is
             # still running (or winding down after Stop) in the same chat.
-            publish({"type": "turn_queued", "session_id": sid, "client_ref": client_ref})
+            publish({"type": "turn_queued", "session_id": sid, "client_ref": client_ref,
+                     **({"turn_ref": turn_ref} if turn_ref else {})})
         async with lock:
-            await _run_locked_turn(text, sid, mode, client_ref, effective_model)
+            await _run_locked_turn(text, sid, mode, client_ref, effective_model, turn_ref)
 
     async def _run_locked_turn(text: str, sid: str, mode: str,
-                               client_ref: Optional[str], effective_model: str):
+                               client_ref: Optional[str], effective_model: str,
+                               turn_ref: Optional[str] = None):
         flag = {"stop": False}
         cancel_flags[sid] = flag
+        # Every event of THIS turn carries the client's turn_ref, so a tab can tell
+        # a late event from a stopped turn (its turn_result, tokens, steps) from the
+        # turn it just started with an edit / regenerate, and drop the stale one.
+        tag = {"turn_ref": turn_ref} if turn_ref else {}
+        # What kind of chat this is, so every open client (desktop, web, phone)
+        # files a turn started elsewhere correctly: a Learning-Room or project
+        # chat must never appear in another client's Recent list as a plain chat
+        # (owner report 2026-11-29: phone learning chats showed up on the desktop).
+        sess_row = service.db.get_session(sid) or {}
         publish({"type": "session_started", "session_id": sid, "client_ref": client_ref,
-                 "model": effective_model})
+                 "model": effective_model, "kind": sess_row.get("kind") or "chat",
+                 "project_id": sess_row.get("project_id") or None, **tag})
+
+        def turn_sink(event: str, payload: dict):
+            publish({"type": event, **payload, **tag})
 
         def on_token_sid(t: str):
-            publish({"type": "token", "text": t, "session_id": sid})
+            publish({"type": "token", "text": t, "session_id": sid, **tag})
 
         try:
             result = await asyncio.to_thread(
-                service.run_turn, text, sid, sink, on_token_sid,
+                service.run_turn, text, sid, turn_sink, on_token_sid,
                 make_approval(sid), mode, lambda: flag["stop"], askpass,
                 effective_model,
             )
@@ -2153,6 +2258,7 @@ def create_app(service: Optional[NammaAgentService] = None) -> FastAPI:
                 # Structured activity timeline (thinking / tool steps) for the
                 # transparency UI — pinned under the reply, persisted via turn meta.
                 "steps": result.steps,
+                **tag,
             })
             # Auto-title the chat from its first exchange (background, best-effort)
             # so the sidebar shows a concise label, not the raw first message.
@@ -2163,7 +2269,9 @@ def create_app(service: Optional[NammaAgentService] = None) -> FastAPI:
             asyncio.create_task(_title(result.session_id))
         except Exception as exc:  # noqa: BLE001
             logger.error("[ws] turn failed: %s", exc)
-            publish({"type": "error", "message": str(exc), "session_id": sid})
+            # Saved, so the error is still there after switching chats or a reload.
+            await asyncio.to_thread(service.record_turn_error, sid, text, str(exc))
+            publish({"type": "error", "message": str(exc), "session_id": sid, **tag})
         finally:
             # Only drop OUR flag — never a newer turn's.
             if cancel_flags.get(sid) is flag:
@@ -2175,8 +2283,10 @@ def create_app(service: Optional[NammaAgentService] = None) -> FastAPI:
         # awkward from browsers). 4401 = our "unauthorized" close code.
         # The desktop shell injects X-Namma-Token on every request to its
         # backend (including this upgrade), so the page never holds the token.
-        if not _token_ok(websocket.query_params.get("token")
-                         or websocket.headers.get("x-namma-token")):
+        if authorize(service, _auth_token(),
+                     supplied_token(websocket.headers, websocket.query_params),
+                     is_remote(websocket.client, websocket.headers),
+                     client_address(websocket.client, websocket.headers)) is None:
             await websocket.close(code=4401)
             return
         await websocket.accept()
@@ -2232,7 +2342,7 @@ def create_app(service: Optional[NammaAgentService] = None) -> FastAPI:
                     task = asyncio.create_task(run_turn(
                         msg.get("text", ""), msg.get("session_id"),
                         msg.get("mode", "agent"), msg.get("client_ref"),
-                        msg.get("model")))
+                        msg.get("model"), msg.get("turn_ref")))
                     turn_tasks.add(task)
                     task.add_done_callback(turn_tasks.discard)
                 elif mtype == "approval_response":
@@ -2274,6 +2384,11 @@ def create_app(service: Optional[NammaAgentService] = None) -> FastAPI:
     # the SPA catch-all below, which would otherwise swallow /v1 GETs.
     from namma_agent.server.openai_api import register_openai_api
     register_openai_api(app, service)
+    # Locked rooms (Phases 12-13) — also before the SPA catch-all.
+    from namma_agent.server.rooms_api import register_rooms_routes
+    register_rooms_routes(app, service)
+    # Linked devices / pairing (Phase 8) — also before the SPA catch-all.
+    register_gateway_routes(app, service, _auth_token)
 
     # Serve generated artifacts (diagrams / images / simulations) as downloadable
     # static files so the chat/Learning-Room UI can render and download them.

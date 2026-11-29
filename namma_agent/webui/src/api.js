@@ -4,6 +4,9 @@ import { notify } from "./notify.js";
 import { createHandsFree, handsFreeSupported } from "./handsfree.js";
 import { createTokenBatcher } from "./tokenBatcher.js";
 import { speak, stopSpeaking } from "./voice.js";
+import { lastPrompt, promptKey } from "./promptGroups.js";
+import { listStartedChatNow, mergeSessions } from "./sessionList.js";
+import { restoreLiveTurn } from "./liveTurn.js";
 
 // ── Access token (Phase 6a — self-hosted servers) ────────────────────────────
 // When the backend has server.auth_token / NAMMA_AUTH_TOKEN set, every /api/*
@@ -46,10 +49,16 @@ export const clearMemory = (scope) =>
   j("/api/memory/clear", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ scope }) });
 export const fetchProviders = () => j("/api/providers");
 export const fetchEnvStatus = (keys) => j(`/api/env_status?keys=${encodeURIComponent((keys || []).join(","))}`);
-// Link status for the QR (personal-number) WhatsApp backend: {mode, available, linked, qr}.
-export const fetchWhatsappQR = () => j("/api/whatsapp/qr");
-// Reconnect: drop the linked session and re-issue a QR to scan.
-export const relinkWhatsapp = () => j("/api/whatsapp/qr/relink", { method: "POST" });
+// WhatsApp panel (redesign 2026-11-27): one status endpoint for both backends.
+const _wa = (path, body) =>
+  j(`/api/whatsapp/${path}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body || {}) });
+export const fetchWhatsappStatus = () => j("/api/whatsapp/status");
+export const setWhatsappMode = (mode) => _wa("mode", { mode });
+export const setWhatsappNumber = (number) => _wa("number", { number });
+// action: start | retry | relink | unlink | stop; phone → a pairing code instead of a QR
+export const whatsappLink = (action, phone = "") => _wa("link", { action, phone });
+export const whatsappVerify = () => _wa("verify");
+export const whatsappTest = (text = "") => _wa("test", { text });
 export const fetchConfiguredModels = () => j("/api/configured_models");
 export const saveConfiguredModels = (models) =>
   j("/api/configured_models", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ models }) });
@@ -130,6 +139,21 @@ export const applyUpdate = () => j("/api/update/apply", { method: "POST" });
 export const uninstallApp = (scope) =>
   j("/api/uninstall", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ scope }) });
 
+// ── Linked devices / gateway (Phase 8) ───────────────────────────────────────
+export const fetchDevices = () => j("/api/devices");
+export const createPairing = (url = "") =>
+  j("/api/devices/pairing", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(url ? { url } : {}) });
+export const revokeDevice = (id) => j(`/api/devices/${encodeURIComponent(id)}`, { method: "DELETE" });
+export const renameDevice = (id, name) =>
+  j(`/api/devices/${encodeURIComponent(id)}`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name }) });
+export const fetchGatewaySettings = () => j("/api/gateway/settings");
+export const setLanAccess = (enabled, port = 8765) =>
+  j("/api/gateway/lan", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ enabled, port }) });
+export const setTunnel = (kind) =>
+  j("/api/gateway/tunnel", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ kind }) });
+export const saveGatewaySettings = (public_url) =>
+  j("/api/gateway/settings", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ public_url }) });
+
 // ── Personas ─────────────────────────────────────────────────────────────────
 const _post = (url, body) =>
   j(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body || {}) });
@@ -186,6 +210,15 @@ export const learningPathSession = (id) => jpost(`/api/learning/${id}/session`);
 export const switchLearningModel = (sessionId, model) =>
   jpost("/api/learning/switch_model", { session_id: sessionId, model });
 export const recordLearningQuiz = (id, body) => jpost(`/api/learning/${id}/quiz`, body);
+// Phase 12-13: locked rooms (Magister / Paedagogus / Faber / Mensor).
+export const getRoomsCatalog = () => j("/api/rooms/catalog");
+export const getLearningStudio = (id) => j(`/api/learning/${id}/studio`);
+export const openDoubtDesk = (topicId, moduleId) => jpost(`/api/learning/${topicId}/module/${moduleId}/doubts`);
+export const resolveMisconception = (id, mid) => jpost(`/api/learning/${id}/misconceptions/${mid}/resolve`);
+export const getProjectAgent = (id) => j(`/api/projects/${id}/agent`);
+export const setProjectAgent = (id, body) => jpost(`/api/projects/${id}/agent`, body);
+export const getSessionChanges = (sid) => j(`/api/sessions/${sid}/changes`);
+export const revertSessionChange = (sid, path) => jpost(`/api/sessions/${sid}/changes/revert`, { path });
 export const deleteTeachingPreference = (id, index) =>
   j(`/api/learning/${id}/preferences/${index}`, { method: "DELETE" });
 
@@ -273,6 +306,9 @@ export const buildMcpPreset = (preset, params = {}, name = "") => jpost("/api/mc
 
 // Phase 5 — setup: secrets go ONLY through saveSecret (straight to the vault).
 export const saveSecret = (name, value) => jpost("/api/setup/secret", { name, value });
+// Settings → Security: add, replace or delete any vault secret by name.
+export const setVaultSecret = (name, value) => jpost("/api/secrets", { name, value });
+export const deleteVaultSecret = (name) => j(`/api/secrets/${encodeURIComponent(name)}`, { method: "DELETE" });
 export const setupStatus = (google = true) => j(`/api/setup/status?google=${google}`);
 export const setupIntegrations = (google = true) => j(`/api/setup/integrations?google=${google}`);
 export const verifyProvider = (provider, model = "") => jpost("/api/setup/verify", { provider, model });
@@ -351,6 +387,7 @@ function browserSpeak(text) { speak(text); }
 const browserHush = () => stopSpeaking();
 
 const EMPTY = { messages: [], timeline: [], status: "idle", streamId: null };
+const EMPTY_OBJ = Object.freeze({});
 const blank = () => ({ messages: [], timeline: [], status: "idle", streamId: null });
 const isProvisional = (k) => typeof k === "string" && k.startsWith("ref");
 const LAST_SESSION_KEY = "namma-current-session";
@@ -367,6 +404,52 @@ const ACTIVE_MODEL_KEY = "namma-active-model";
  * message. A brand-new chat is held under a provisional `ref…` key until the
  * server assigns a real session id (`session_started`).
  */
+// Events that belong to one turn (and only make sense for that turn's bubble,
+// timeline and status). Session-level events — sub-agent runs, titles, history
+// changes, learning signals — are never filtered.
+const TURN_SCOPED = new Set([
+  "token", "preamble", "thinking", "tool_started", "tool_output", "tool_finished",
+  "turn_result", "plan_updated", "todo_updated", "reflex", "planner", "tools_trimmed",
+  "context_compacted", "turn_budget_exceeded", "prompt_saved", "error", "turn_queued",
+  "quiz", "route_suggestion", "lesson_state", "question_graded",
+]);
+
+/** True when ``msg`` comes from a turn the chat has already moved past: it carries
+ * a turn_ref and the chat's current turn has a different one. */
+export function isStaleTurnEvent(msg, all) {
+  if (!msg || !msg.turn_ref || !TURN_SCOPED.has(msg.type)) return false;
+  const key = msg.session_id;
+  const slice = key && all ? all[key] : null;
+  if (!slice || !slice.turnRef) return false;
+  return slice.turnRef !== msg.turn_ref;
+}
+
+/** Finalize the reply of a turn the chat moved past (a prompt was queued behind
+ * it). Its bubble is updated in place when it is still there; when it never
+ * streamed, the reply is inserted just before the newest prompt. A bubble that
+ * a rewind removed stays removed. */
+export function finalizeOrphan(cur, msg) {
+  const orphans = { ...(cur.orphans || {}) };
+  const bubbleId = orphans[msg.turn_ref];
+  delete orphans[msg.turn_ref];
+  const messages = [...(cur.messages || [])];
+  const filled = { content: msg.content || "", tools: msg.tools_used || [],
+                   meta: { ttft: msg.ttft, tokens: msg.tokens, cached: msg.cached },
+                   steps: msg.steps || [], dbId: msg.assistant_turn_id };
+  if (bubbleId) {
+    const i = messages.findIndex((m) => m.id === bubbleId);
+    if (i < 0) return { orphans };
+    messages[i] = { ...messages[i], ...filled };
+    return { messages, orphans };
+  }
+  if (!msg.content) return { orphans };
+  let u = messages.length - 1;
+  while (u >= 0 && messages[u].role !== "user") u--;
+  if (u < 0) return { orphans };
+  messages.splice(u, 0, { id: "o" + msg.assistant_turn_id, role: "assistant", at: Date.now(), ...filled });
+  return { messages, orphans };
+}
+
 export function useNammaAgent() {
   const [connected, setConnected] = useState(false);
   const [data, setData] = useState({});           // { [sid]: {messages,timeline,status,streamId} }
@@ -430,7 +513,8 @@ export function useNammaAgent() {
 
   const refreshSessions = useCallback(async () => {
     const r = await listSessions();
-    if (r?.sessions) setSessions(r.sessions);
+    // Merge, don't replace: a chat that just started isn't saved server-side yet.
+    if (r?.sessions) setSessions((cur) => mergeSessions(r.sessions, cur));
   }, []);
 
   // State we can't replay any more (server restart, or the gap fell out of the
@@ -551,6 +635,19 @@ export function useNammaAgent() {
 
   function handle(msg) {
     const key = msg.session_id;
+    // A late event from a turn this chat has moved past (stopped, then edited or
+    // regenerated before it wound down) must not touch the new turn: its
+    // turn_result used to reset the chat to idle (hiding the live timeline and
+    // plan) and stamp the deleted prompt's id on the new message (hiding its
+    // sub-agent runs). Events carry the turn_ref the client sent with the prompt.
+    if (isStaleTurnEvent(msg, dataRef.current)) {
+      // A prompt queued behind a still-running turn (no rewind): that earlier
+      // turn's reply is saved server-side, so finalize ITS bubble in place.
+      if (msg.type === "turn_result" && msg.assistant_turn_id) {
+        patch(key, (cur) => finalizeOrphan(cur, msg));
+      }
+      return;
+    }
     switch (msg.type) {
       case "turn_queued":
         // This prompt waits behind a turn still running (or stopping) in the chat.
@@ -559,6 +656,8 @@ export function useNammaAgent() {
         break;
       case "tools_trimmed":
       case "context_compacted":
+      case "reflex":
+      case "planner":
       case "turn_budget_exceeded": {
         // Turn notices show in the live activity timeline (the persisted steps
         // carry the same text, built server-side).
@@ -567,6 +666,10 @@ export function useNammaAgent() {
           : msg.type === "context_compacted"
             ? (msg.phase === 1 ? "Cleared old tool outputs to fit the context window"
                                : "Summarized earlier messages to fit the context window")
+            : msg.type === "reflex"
+              ? `Decision layer: ${msg.detail || msg.name}`
+            : msg.type === "planner"
+              ? `Setup planner: ${msg.detail || msg.branch}`
             : `Stopped at the turn token budget (${(msg.tokens || 0).toLocaleString()} of ${(msg.budget || 0).toLocaleString()})`;
         patch(key, (cur) => ({ timeline: [...cur.timeline, { kind: "notice", text }] }));
         break;
@@ -606,9 +709,13 @@ export function useNammaAgent() {
         if (key) patch(key, (cur) => ({ timeline: cur.timeline.filter((t) => !(t.kind === "approval" && t.id === msg.id)) }));
         break;
       case "session_started": {
-        if (msg.session_id) patch(msg.session_id, (cur) => (cur.status === "queued" ? { status: "thinking" } : {}));
+        if (msg.session_id) patch(msg.session_id, (cur) => (
+          cur.status === "queued" || (msg.turn_ref && cur.turnRef === msg.turn_ref && cur.status !== "stopping")
+            ? { status: "thinking" } : {}));
         // Promote the provisional `ref…` slice to the real session id.
         const ref = msg.client_ref, sid = msg.session_id;
+        // A provisional slice for this client_ref exists only in the window that sent the prompt.
+        const mine = !!(ref && dataRef.current[ref]);
         if (ref && sid) {
           setData((all) => {
             const out = { ...all };
@@ -623,9 +730,16 @@ export function useNammaAgent() {
         // List the chat in the sidebar right away as "Untitled session", so you
         // can leave it working and come back to it; the model names it once the
         // first reply lands (session_titled). Learning-Room threads aren't listed.
+        // Only a chat THIS window started is listed ahead of the server: a turn
+        // started on another device (the phone, Telegram) may be a Learning-Room
+        // or project chat this window knows nothing about — the server's list
+        // files those correctly (owner report 2026-11-29).
         if (sid) {
-          const ctx = (dataRef.current[sid] || {}).context || {};
-          if (!ctx.topic) {
+          const slice = dataRef.current[sid] || {};
+          const ctx = slice.context || {};
+          if (!listStartedChatNow({ mine, kind: msg.kind, projectId: msg.project_id, context: ctx, side: slice.side })) {
+            if (!mine) setTimeout(() => refreshSessions(), 1500);
+          } else {
             setSessions((list) => (list.some((x) => x.id === sid) ? list : [
               { id: sid, title: UNTITLED_SESSION, pending: true, project_id: ctx.project?.id || null,
                 created_at: new Date().toISOString(), updated_at: new Date().toISOString() },
@@ -661,7 +775,7 @@ export function useNammaAgent() {
         patch(key, (cur) => ({ timeline: foldStep(cur.timeline, { kind: "thinking", text: msg.text }), status: "thinking" }));
         break;
       case "tool_started":
-        patch(key, (cur) => ({ timeline: [...cur.timeline, { kind: "tool", tool: msg.tool, args: msg.args, state: "running" }] }));
+        patch(key, (cur) => ({ timeline: [...cur.timeline, { kind: "tool", tool: msg.tool, args: msg.args, state: "running", call_id: msg.call_id }] }));
         playSound("tool");
         break;
       case "tool_output":
@@ -680,14 +794,16 @@ export function useNammaAgent() {
       case "tool_finished":
         patch(key, (cur) => {
           const copy = [...cur.timeline];
-          for (let i = copy.length - 1; i >= 0; i--) {
-            if (copy[i].kind === "tool" && copy[i].tool === msg.tool && copy[i].state === "running") {
-              // The finished event carries the authoritative output (it replaces the
-              // streamed chunks — same text, plus anything held back mid-stream).
-              copy[i] = { ...copy[i], state: msg.ok ? "ok" : "fail", summary: msg.summary,
-                          output: msg.output || copy[i].output, ms: msg.ms };
-              break;
-            }
+          // Match by call id (parallel calls all start first), else the OLDEST
+          // running step of that tool: matching the newest reversed results.
+          const isRun = (t) => t.kind === "tool" && t.tool === msg.tool && t.state === "running";
+          let idx = msg.call_id ? copy.findIndex((t) => isRun(t) && t.call_id === msg.call_id) : -1;
+          if (idx < 0) idx = copy.findIndex(isRun);
+          if (idx >= 0) {
+            // The finished event carries the authoritative output (it replaces the
+            // streamed chunks — same text, plus anything held back mid-stream).
+            copy[idx] = { ...copy[idx], state: msg.ok ? "ok" : "fail", summary: msg.summary,
+                          output: msg.output || copy[idx].output, ms: msg.ms };
           }
           return { timeline: copy };
         });
@@ -758,7 +874,8 @@ export function useNammaAgent() {
         {
           const snippet = toPlainText(msg.content || "").slice(0, 140);
           if (key === currentRef.current) notify("response", { title: "Response ready", body: snippet });
-          else notify("background", { title: "Background task finished", body: snippet });
+          // A side chat (the doubt desk) answering isn't a "background task".
+          else if (!dataRef.current[key]?.side) notify("background", { title: "Background task finished", body: snippet });
         }
         refreshSessions();
         if ((msg.tools_used || []).includes("exit_namma")) {
@@ -798,8 +915,43 @@ export function useNammaAgent() {
       }
       case "todo_updated":
         // The agent's live TODO plan (update_todos tool) — full-list replace, so
-        // the panel above the message bar always mirrors the latest call.
-        patch(key || currentRef.current, () => ({ todos: msg.todos || [] }));
+        // the panel above the message bar always mirrors the latest call. It's
+        // stamped with the prompt it belongs to: the dock shows only the
+        // current prompt's plan; older plans live in the side panel.
+        patch(key || currentRef.current, (cur) => ({ todos: msg.todos || [], todosFor: promptKey(lastPrompt(cur.messages)) }));
+        break;
+      case "prompt_saved":
+        // The server saved this turn's prompt: remember its id on the newest
+        // user message, so runs/plans/files group under it.
+        patch(key, (cur) => {
+          const msgs = [...cur.messages];
+          for (let i = msgs.length - 1; i >= 0; i--) {
+            if (msgs[i].role === "user") { if (msgs[i].dbId == null) msgs[i] = { ...msgs[i], dbId: msg.turn_id }; break; }
+          }
+          return { messages: msgs };
+        });
+        break;
+      case "route_suggestion":
+        // Normal chat that is really learning / project work: a banner points
+        // at the Learning Room (Magister) or Projects (Faber).
+        patch(key, () => ({ routeHint: { target: msg.target, label: msg.label || "" } }));
+        break;
+      case "question_graded":
+        patch(key, (cur) => ({ graded: { ...(cur.graded || {}), [msg.question_id]: {
+          correct: msg.correct, score: msg.score, expected: msg.expected,
+          explanation: msg.explanation, feedback: msg.feedback } } }));
+        break;
+      case "lesson_state":
+        if (key) patch(key, () => ({ lesson: { phase: msg.phase, objectives: msg.objectives || [] } }));
+        break;
+      case "learning_suggestions":
+        if (key) patch(key, () => ({ learnSuggestions: msg.suggestions || [] }));
+        break;
+      case "code_changed":
+      case "code_checks":
+      case "code_plan_saved":
+        if (key) patch(key, (cur) => ({ codeSignal: Date.now(),
+          ...(msg.type === "code_checks" ? { lastCheck: { ok: msg.ok, at: Date.now() } } : {}) }));
         break;
       case "learn_suggestion":
         // A gentle "want me to teach this?" chip under the reply for this chat.
@@ -893,13 +1045,22 @@ export function useNammaAgent() {
     const model = dataRef.current[key]?.model || activeModelRef.current
       || configuredModelsRef.current[0]?.id || null;
     const userMsg = { id: nextId(), role: "user", content: clean || "(sent attachment)", attachments, at: now() };
+    const turnRef = "t" + nextId();
     patch(key, (cur) => ({
       messages: [...(typeof opts.keepUpTo === "number" ? cur.messages.slice(0, opts.keepUpTo) : cur.messages), userMsg],
-      timeline: [], streamId: null, status: "thinking", suggestion: null }));
+      timeline: [], streamId: null, status: "thinking", suggestion: null, turnRef,
+      // The bubble a still-running turn was streaming into, so its late
+      // turn_result can finalize it (see finalizeOrphan).
+      orphans: cur.turnRef && cur.streamId
+        ? { ...(cur.orphans || {}), [cur.turnRef]: cur.streamId } : (cur.orphans || {}) }));
     hfRef.current?.setBusy(true); // hands-free ignores chatter while the turn runs
     playSound("sent");
     wsRef.current.send(JSON.stringify({
-      type: "user_input", text: payloadText, session_id: sessionId, client_ref: clientRef, mode: modeRef.current, model,
+      type: "user_input", text: payloadText, session_id: sessionId, client_ref: clientRef,
+      // A project chat carries its own Build / Plan pick (Faber / Mensor); other
+      // locked rooms are resolved server-side from the session.
+      mode: dataRef.current[key]?.context?.project ? (dataRef.current[key]?.projectMode || "build") : modeRef.current,
+      model, turn_ref: turnRef,
     }));
   }, [patch]);
 
@@ -935,9 +1096,29 @@ export function useNammaAgent() {
   // the learner stays on the dashboard. Events route back by session_id.
   const sendToSession = useCallback((sessionId, text, mode = "agent") => {
     if (!sessionId || !wsRef.current || wsRef.current.readyState !== 1) return false;
-    patch(sessionId, () => ({ status: "thinking" }));
-    wsRef.current.send(JSON.stringify({ type: "user_input", text, session_id: sessionId, mode }));
+    const turnRef = "t" + nextId();
+    patch(sessionId, () => ({ status: "thinking", turnRef }));
+    wsRef.current.send(JSON.stringify({ type: "user_input", text, session_id: sessionId, mode, turn_ref: turnRef }));
     return true;
+  }, [patch]);
+
+  // Run a turn in a side session that has its own visible thread (the doubt
+  // desk): like send(), but for the given session and never the viewed chat.
+  const sendIn = useCallback((sid, text) => {
+    const clean = (text || "").trim();
+    if (!sid || !clean || !wsRef.current || wsRef.current.readyState !== 1) return false;
+    const turnRef = "t" + nextId();
+    patch(sid, (cur) => ({
+      messages: [...cur.messages, { id: nextId(), role: "user", content: clean, at: now() }],
+      timeline: [], streamId: null, status: "thinking", turnRef, side: true }));
+    wsRef.current.send(JSON.stringify({ type: "user_input", text: clean, session_id: sid,
+                                        mode: "agent", turn_ref: turnRef }));
+    return true;
+  }, [patch]);
+  const stopIn = useCallback((sid) => {
+    if (!sid) return;
+    if (wsRef.current?.readyState === 1) wsRef.current.send(JSON.stringify({ type: "stop", session_id: sid }));
+    patch(sid, () => ({ status: "stopping" }));
   }, [patch]);
 
   const stop = useCallback(() => {
@@ -979,8 +1160,9 @@ export function useNammaAgent() {
     setPasswordReq(null);
   }, [passwordReq]);
 
-  const openSession = useCallback(async (id) => {
-    setCurrentSid(id);
+  // Load a chat's history into its slice WITHOUT switching the view to it — the
+  // side doubt desk (Phase 12) uses this; openSession uses it after switching.
+  const hydrateSession = useCallback(async (id) => {
     // Don't clobber a chat that's mid-turn — keep its live streaming state.
     const existing = dataRef.current[id];
     if (existing && existing.status === "thinking") return;
@@ -995,7 +1177,7 @@ export function useNammaAgent() {
       .map((t) => (t.role === "quiz"
         ? { id: nextId(), role: "quiz", quiz: t.quiz,
             at: t.created_at ? Date.parse(t.created_at) : undefined }
-        : { id: nextId(), role: t.role === "user" ? "user" : "assistant", content: t.content,
+        : { id: nextId(), role: t.role === "user" ? "user" : t.role === "error" ? "error" : "assistant", content: t.content,
             at: t.created_at ? Date.parse(t.created_at) : undefined,
             // Restore the assistant footer (tools used + stats) and the activity
             // timeline (thinking + tool steps, from turn meta) so both persist on reload.
@@ -1010,15 +1192,26 @@ export function useNammaAgent() {
     if (r.topic?.module_done) {
       messages.push({ id: nextId(), role: "module_done", info: r.topic.module_done, at: now() });
     }
+    // A turn still running (started before this window loaded it, or on another
+    // device): bring back its text, thinking, steps, approvals and plan.
+    const live = restoreLiveTurn(messages, r.live, nextId);
     patch(id, () => ({
       messages,
       timeline: [], status: "idle", streamId: null, model: r.model || "",
-      todos: r.todos || [],
-      context: { project: r.project || null, topic: r.topic || null, title: r.title || "" },
+      todos: r.todos || [], todosFor: null,   // a reloaded chat docks no old plan
+      ...(live || {}),
+      context: { project: r.project || null, topic: r.topic || null, title: r.title || "",
+                 room: r.room || null },
+      questions: r.questions || {}, graded: {},
+      lesson: r.lesson ? { phase: r.lesson.phase, objectives: r.lesson.objectives || [] } : null,
     }));
     // This chat's sub-agent runs (live updates arrive as `subagent` events).
     listRuns(id).then((rr) => { if (rr?.runs) patch(id, () => ({ runs: rr.runs })); }).catch(() => {});
   }, [patch]);
+  const openSession = useCallback(async (id) => {
+    setCurrentSid(id);
+    await hydrateSession(id);
+  }, [hydrateSession]);
   const openSessionRef = useRef(openSession);
   openSessionRef.current = openSession;
 
@@ -1031,6 +1224,7 @@ export function useNammaAgent() {
 
   const removeSession = useCallback(async (id) => {
     await deleteSession(id);
+    setSessions((list) => list.filter((s) => s.id !== id));   // a pending row too
     setData((all) => { const o = { ...all }; delete o[id]; dataRef.current = o; return o; });
     setCurrentSid((c) => (c === id ? null : c));
     if (localStorage.getItem(LAST_SESSION_KEY) === id) localStorage.removeItem(LAST_SESSION_KEY);
@@ -1122,6 +1316,16 @@ export function useNammaAgent() {
     if (r?.ok) patch(sid, (c) => ({ messages: c.messages.filter((m) => m.id !== msg.id) }));
   }, [patch]);
 
+  // Project chats: Build (Faber) / Plan (Mensor), per chat.
+  const setProjectMode = useCallback((m) => {
+    const key = currentRef.current;
+    if (key) patch(key, () => ({ projectMode: m === "plan" ? "plan" : "build" }));
+  }, [patch]);
+  const dismissRouteHint = useCallback(() => {
+    const key = currentRef.current;
+    if (key) patch(key, () => ({ routeHint: null }));
+  }, [patch]);
+
   // Show a local (client-only) assistant message — used by /help and /clear.
   const showLocal = useCallback((content) => {
     let key = currentRef.current;
@@ -1135,8 +1339,13 @@ export function useNammaAgent() {
   return {
     connected, messages: cur.messages, timeline: cur.timeline, status: cur.status, busySessions,
     todos: cur.todos || [],
+    todosFor: cur.todosFor ?? null,
     runs: cur.runs || [],
     chatContext: cur.context || null, suggestion: cur.suggestion || null, learningSignal,
+    routeHint: cur.routeHint || null, questions: cur.questions || EMPTY_OBJ, graded: cur.graded || EMPTY_OBJ,
+    lesson: cur.lesson || null, learnSuggestions: cur.learnSuggestions || null,
+    codeSignal: cur.codeSignal || 0, lastCheck: cur.lastCheck || null,
+    projectMode: cur.projectMode || "build", setProjectMode, dismissRouteHint,
     passwordReq, mode, setMode, sessions, shuttingDown,
     voiceOn, setVoiceOn,
     handsfree, setHandsfree, handsfreeStatus,
@@ -1144,6 +1353,7 @@ export function useNammaAgent() {
     activeModel, setActiveModel: setActive, selectModel, showDivider, reloadConfiguredModels,
     chatHasTurns: (cur.messages || []).some((m) => m.role === "user"),
     send, sendToSession, stop, respondApproval,
+    sessionData: data, hydrateSession, sendIn, stopIn,
     regenerate, editResend, branch, removeMessage, respondPassword, openSession, newChat, refreshSessions, removeSession, showLocal,
     currentSessionId: () => (currentRef.current && !isProvisional(currentRef.current) ? currentRef.current : null),
   };

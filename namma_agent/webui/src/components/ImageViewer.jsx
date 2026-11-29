@@ -10,7 +10,8 @@ export function viewImage(src, alt = "") {
 const MIN = 1, MAX = 6, STEP = 0.5;
 
 // A top-layer image viewer: zoom in / out / reset, drag to pan when zoomed, a
-// clear close button pinned top-right, click-outside-to-close, and Esc to close.
+// control pill at the bottom centre (clear of the window buttons), click-outside-
+// to-close, and Esc to close.
 // Mounted once at the app root with the highest z-index so it always sits above
 // every other modal. Theme-aware controls (paper/night tokens).
 export default function ImageViewer() {
@@ -72,8 +73,10 @@ export default function ImageViewer() {
     // the controls stop propagation so they don't dismiss the viewer.
     <div className="fixed inset-0 z-[100] bg-black/80 backdrop-blur-sm flex items-center justify-center"
          onClick={close}>
-      {/* Controls — pinned top-right, above the image */}
-      <div className="absolute top-3 right-3 flex items-center gap-1.5 z-[101]"
+      {/* Controls — a pill at the bottom centre. Top-right sat under the desktop
+          app's own window buttons (min / max / close), 2026-11-27. */}
+      <div role="toolbar" aria-label="Image viewer"
+           className="absolute bottom-5 left-1/2 -translate-x-1/2 flex items-center gap-1.5 z-[101] rounded-xl bg-black/55 backdrop-blur-md px-2 py-1.5 shadow-2xl"
            onClick={(e) => e.stopPropagation()}>
         <Ctrl title="Zoom out (-)" onClick={() => zoom(-STEP)} disabled={scale <= MIN}>
           <IconZoomOut size={18} stroke={2} aria-hidden="true" />
@@ -106,7 +109,7 @@ export default function ImageViewer() {
            style={{ transform: `translate(${pos.x}px, ${pos.y}px) scale(${scale})`,
                     cursor: scale > 1 ? (drag.current ? "grabbing" : "grab") : "zoom-in",
                     transition: drag.current ? "none" : "transform 0.12s ease-out" }}
-           className="max-w-[92vw] max-h-[88vh] object-contain rounded-lg shadow-2xl select-none bg-white" />
+           className="max-w-[92vw] max-h-[80vh] object-contain rounded-lg shadow-2xl select-none bg-white" />
     </div>
   );
 }
