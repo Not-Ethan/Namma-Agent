@@ -173,6 +173,21 @@ def test_load_dotenv_reads_data_dir_then_repo_fallback(monkeypatch, tmp_path):
     monkeypatch.delenv("NAMMA_T_ONE", raising=False)
 
 
+def test_load_dotenv_reads_a_file_saved_with_a_bom(monkeypatch, tmp_path):
+    """PowerShell 5.1 `Set-Content -Encoding utf8` writes a byte-order mark; it used
+    to stick to the first key's name, so that key silently went missing (2026-11-30)."""
+    env = tmp_path / "bom.env"
+    env.write_bytes("﻿NAMMA_T_BOM=first\nNAMMA_T_TWO=second\n".encode("utf-8"))
+    monkeypatch.setenv("NAMMA_ENV_FILE", str(env))
+    for k in ("NAMMA_T_BOM", "NAMMA_T_TWO", "﻿NAMMA_T_BOM"):
+        monkeypatch.delenv(k, raising=False)
+    cfg.load_dotenv()
+    assert os.environ["NAMMA_T_BOM"] == "first" and os.environ["NAMMA_T_TWO"] == "second"
+    assert "﻿NAMMA_T_BOM" not in os.environ
+    monkeypatch.delenv("NAMMA_T_BOM", raising=False)
+    monkeypatch.delenv("NAMMA_T_TWO", raising=False)
+
+
 def test_remove_env_values(tmp_path):
     env = tmp_path / ".env"
     env.write_text("# keep\nA_KEY=1\nB=2\n", encoding="utf-8")

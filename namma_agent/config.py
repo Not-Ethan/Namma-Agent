@@ -85,7 +85,10 @@ def load_dotenv(path: Optional[str] = None) -> None:
 def _load_env_path(env_path: Path) -> None:
     if not env_path.exists():
         return
-    for raw in env_path.read_text(encoding="utf-8", errors="replace").splitlines():
+    # utf-8-sig: Windows tools (PowerShell 5.1's Set-Content -Encoding utf8, some
+    # editors) write a byte-order mark (U+FEFF), which plain utf-8 glued onto the
+    # FIRST key's name, so that key silently went missing (2026-11-30).
+    for raw in env_path.read_text(encoding="utf-8-sig", errors="replace").splitlines():
         line = raw.strip()
         if not line or line.startswith("#") or "=" not in line:
             continue

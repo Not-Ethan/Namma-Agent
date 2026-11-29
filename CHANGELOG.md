@@ -12,6 +12,10 @@ based on [Keep a Changelog](https://keepachangelog.com/).
   included, above the model's reply (seen in a Telegram answer on 2.4.1). Flagged
   results are never surfaced as media now, and `web_extract` reports the page as
   `source` instead of `url`.
+- **A `.env` saved with a byte-order mark works.** Windows PowerShell 5.1's
+  `Set-Content -Encoding utf8` (and some editors) add one, and it stuck to the first
+  key's name, so that key (often the provider key) silently went missing and the app
+  showed the first-run wizard. The file is now read as `utf-8-sig`.
 
 ## [2.4.1] — 2026-11-30
 
