@@ -177,6 +177,10 @@ else
     fi
   fi
   echo "building the UI (few minutes on a small box — the swap file carries it)…"
+  # Node sizes its heap from physical RAM (~0.5 GB on a 1 GB box) and ignores swap,
+  # so the Vite build died with "JavaScript heap out of memory". Give it room; the
+  # swap file from step 2 backs the difference. An existing NODE_OPTIONS wins.
+  export NODE_OPTIONS="${NODE_OPTIONS:---max-old-space-size=1536}"
   run sh -c "cd '$INSTALL_DIR/namma_agent/webui' && npm install --no-audit --no-fund && npm run build"
 fi
 

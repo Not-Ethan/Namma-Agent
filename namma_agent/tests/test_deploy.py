@@ -68,6 +68,11 @@ def test_install_sh_builds_the_ui_with_node_18_plus():
     assert "SHASUMS256.txt" in text and "sha256sum -c" in text
     assert "linux-$narch.tar.xz" in text and "aarch64" in text   # x64 + Oracle Ampere (arm64)
     assert "apt-get install -y --no-install-recommends nodejs" not in text
+    # Node's default heap on a 1 GB box is too small for the Vite build (OOM seen on the
+    # same box); the build gets an explicit heap backed by the swap file.
+    build = text.index("npm run build")
+    heap = text.find("--max-old-space-size=")
+    assert 0 <= heap < build
 
 
 def test_install_sh_never_waits_for_a_dialog():
