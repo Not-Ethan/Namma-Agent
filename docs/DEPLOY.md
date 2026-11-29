@@ -31,8 +31,10 @@ definition.
 All server paths use the same one-line installer
 ([`deploy/install.sh`](../deploy/install.sh)): system user, venv, a 2 GB swap
 file on small boxes, **Ollama + the `all-minilm` embedding model** (required —
-it powers semantic memory recall; ~350 MB disk, ~150 MB RAM), a systemd service
-that survives reboots, and a generated access token.
+it powers semantic memory recall; ~350 MB disk, ~150 MB RAM), the web UI
+(downloaded prebuilt from the GitHub release, checksum-verified — no Node build on
+a 1 GB box; it builds with Node only when your checkout's UI differs from the
+release's), a systemd service that survives reboots, and a generated access token.
 
 ### Docker quick path
 
@@ -77,7 +79,8 @@ Read once before exposing anything. The full model is in
 sudo bash /opt/namma-agent/deploy/install.sh   # idempotent — re-running IS the update
 ```
 
-It pulls the latest code, updates deps, rebuilds the UI if needed, and
+It pulls the latest code, updates deps, replaces the UI only when its source
+changed (prebuilt download first, Node build as the fallback), and
 restarts the service. Your `.env` and `data/` (including `data/user_config.yaml`)
 are never touched.
 

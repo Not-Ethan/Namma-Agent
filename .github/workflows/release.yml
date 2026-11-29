@@ -87,7 +87,7 @@ jobs:
             - **Mac (Intel)** → `NammaAgent-<ver>-x86_64.dmg`
             - **Linux** → `NammaAgentInstaller-<ver>-x86_64.AppImage` (`chmod +x`, then run — no libfuse2 needed), or the source zip
             - **Android phone** → `NammaAgent-<ver>.apk` — the native app; link it to your computer or a hosted agent, or run the agent on the phone itself ([guide](https://github.com/SanthoshReddy352/Namma-Agent/blob/main/docs/REMOTE_ACCESS.md))
-            - **Server/VPS** → skip the installers: [one-line install](https://github.com/SanthoshReddy352/Namma-Agent/blob/main/docs/DEPLOY.md)
+            - **Server/VPS** → skip the installers: [one-line install](https://github.com/SanthoshReddy352/Namma-Agent/blob/main/docs/DEPLOY.md) (it fetches `namma-agent-webui-<ver>-<tree>.tar.gz` itself — no need to download it)
 
             *macOS note: the app isn't code-signed yet. If macOS blocks it, right-click → Open, or approve it under System Settings → Privacy & Security.*
 
@@ -97,6 +97,44 @@ jobs:
         with:
           name: namma-agent-installer-${{ matrix.os }}
           path: installers/native/dist/*
+
+  # The built web UI for server installs (2.4.1). deploy/install.sh downloads
+  # namma-agent-webui-<ver>-<tree>.tar.gz when its checkout's namma_agent/webui tree
+  # hash matches <tree>, so a 1 GB VPS skips the hour-long, swap-bound Vite build.
+  webui:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Build the web UI
+        working-directory: namma_agent/webui
+        run: npm ci --no-audit --no-fund && npm run build
+
+      - name: Package it for server installs
+        run: |
+          VER=$(python3 -c "import re;print(re.search(r'__version__\s*=\s*\"([^\"]+)\"', open('namma_agent/version.py').read()).group(1))")
+          TREE=$(git rev-parse HEAD:namma_agent/webui | cut -c1-12)
+          echo "$TREE" > namma_agent/webui/dist/.source-tree
+          ASSET="namma-agent-webui-$VER-$TREE.tar.gz"
+          mkdir -p webui-dist
+          tar -czf "webui-dist/$ASSET" -C namma_agent/webui/dist .
+          (cd webui-dist && sha256sum "$ASSET" > "$ASSET.sha256" && cat "$ASSET.sha256")
+
+      - name: Upload the web UI to the Release
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: webui-dist/*
+
+      - name: Upload the web UI as a build artifact (manual runs)
+        if: "!startsWith(github.ref, 'refs/tags/')"
+        uses: actions/upload-artifact@v4
+        with:
+          name: namma-agent-webui
+          path: webui-dist/*
 
   # Phase 9 W3: the Electron desktop app — per-user NSIS installer with the Python
   # runtime bundled. Uploads the three files electron-updater needs to the

@@ -11,8 +11,9 @@
 #   3. creates a 'namma' system user and clones/updates /opt/namma-agent
 #   4. venv + python deps (core + telegram-ready; no GUI/desktop extras)
 #   5. installs Ollama + the all-minilm embedding model (semantic memory recall)
-#   6. builds the web UI with Node 18+ (fetches Node 22 LTS when apt's is too old;
-#      skipped when a prebuilt dist/ ships in the tree)
+#   6. web UI: downloads the release's prebuilt UI (checksum-verified) when it was
+#      built from exactly this source; otherwise builds it with Node 18+ (fetches
+#      Node 22 LTS when apt's is too old)
 #   7. applies the server-lite config profile (only on first install)
 #   8. generates an access token into .env (only if missing)
 #   9. installs + starts the systemd service
@@ -83,8 +84,8 @@ if ! id -u "$RUN_USER" >/dev/null 2>&1; then
   run useradd --system --create-home --shell /usr/sbin/nologin "$RUN_USER"
 fi
 if [ -d "$INSTALL_DIR/.git" ]; then
-  run git -C "$INSTALL_DIR" fetch --depth 1 origin main
-  run git -C "$INSTALL_DIR" reset --hard origin/main
+  run git -c safe.directory="$INSTALL_DIR" -C "$INSTALL_DIR" fetch --depth 1 origin main
+  run git -c safe.directory="$INSTALL_DIR" -C "$INSTALL_DIR" reset --hard origin/main
 else
   run git clone --depth 1 "$REPO_URL" "$INSTALL_DIR"
 fi
@@ -145,9 +146,39 @@ else
 fi
 
 say "6/10 Web UI"
-if [ -f "$INSTALL_DIR/namma_agent/webui/dist/index.html" ]; then
-  echo "prebuilt dist/ present — skipping the Node build"
-else
+# Every release attaches the built UI as namma-agent-webui-<ver>-<tree>.tar.gz, where
+# <tree> is the git tree hash of namma_agent/webui it was built from. Same tree =
+# byte-for-byte the UI this checkout would build, so a 1 GB box downloads it in
+# seconds instead of an hour-long, swap-bound Vite build. dist/.source-tree records
+# what's installed, so an update never keeps a stale UI and never rebuilds a current one.
+WEBUI="$INSTALL_DIR/namma_agent/webui"
+RELEASES_URL="${NAMMA_RELEASES:-${REPO_URL%.git}/releases/download}"
+ui_tree=$(git -c safe.directory="$INSTALL_DIR" -C "$INSTALL_DIR" rev-parse HEAD:namma_agent/webui 2>/dev/null | cut -c1-12 || true)
+ui_have=$(cat "$WEBUI/dist/.source-tree" 2>/dev/null || true)
+ui_ready=0
+if [ -f "$WEBUI/dist/index.html" ] && { [ -z "$ui_tree" ] || [ "$ui_have" = "$ui_tree" ]; }; then
+  echo "web UI already built from this source — nothing to do"
+  ui_ready=1
+elif [ -n "$ui_tree" ]; then
+  ui_ver=$(sed -nE 's/^__version__ *= *"([^"]+)".*/\1/p' "$INSTALL_DIR/namma_agent/version.py")
+  ui_asset="namma-agent-webui-$ui_ver-$ui_tree.tar.gz"
+  ui_url="$RELEASES_URL/v$ui_ver/$ui_asset"
+  if [ "$DRY" = 1 ]; then
+    echo "DRY: download the prebuilt UI $ui_url (+ .sha256), verify, unpack into $WEBUI/dist"
+    ui_ready=1
+  elif curl -fsSL -o "/tmp/$ui_asset" "$ui_url" \
+       && curl -fsSL -o "/tmp/$ui_asset.sha256" "$ui_url.sha256" \
+       && (cd /tmp && sha256sum -c "$ui_asset.sha256"); then
+    rm -rf "$WEBUI/dist" && mkdir -p "$WEBUI/dist"
+    tar -xzf "/tmp/$ui_asset" -C "$WEBUI/dist"
+    [ -f "$WEBUI/dist/index.html" ] && ui_ready=1
+    echo "prebuilt web UI installed (release v$ui_ver) — no Node build needed"
+  else
+    echo "no prebuilt UI for this exact source in release v$ui_ver — building it with Node"
+  fi
+  rm -f "/tmp/$ui_asset" "/tmp/$ui_asset.sha256"
+fi
+if [ "$ui_ready" = 0 ]; then
   # The UI build (Vite) needs Node 18+. Ubuntu 22.04's apt only has Node 12, so
   # when there's no new-enough node, fetch the official LTS build from nodejs.org
   # (checksum-verified) into a private folder used only for this build.
@@ -181,7 +212,8 @@ else
   # so the Vite build died with "JavaScript heap out of memory". Give it room; the
   # swap file from step 2 backs the difference. An existing NODE_OPTIONS wins.
   export NODE_OPTIONS="${NODE_OPTIONS:---max-old-space-size=1536}"
-  run sh -c "cd '$INSTALL_DIR/namma_agent/webui' && npm install --no-audit --no-fund && npm run build"
+  run sh -c "cd '$WEBUI' && npm install --no-audit --no-fund && npm run build"
+  if [ -n "$ui_tree" ]; then run sh -c "echo '$ui_tree' > '$WEBUI/dist/.source-tree'"; fi
 fi
 
 say "7/10 Server-lite config profile"

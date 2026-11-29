@@ -102,3 +102,32 @@ def test_server_lite_profile_is_valid_overlay():
     assert cfg["server"]["host"] == "127.0.0.1"
     conv = cfg["conversation"]
     assert conv["max_history_turns"] <= 12 and conv["tool_result_max_chars"] <= 8000
+
+
+def test_install_sh_downloads_the_release_prebuilt_ui_first():
+    """A 1 GB box spent over an hour swap-thrashing through the Vite build (2026-11-30):
+    the installer takes the release's prebuilt UI when it was built from exactly this
+    checkout's webui tree, verifies it, and only builds with Node as the fallback."""
+    text = (ROOT / "deploy" / "install.sh").read_text(encoding="utf-8")
+    ui = text[text.index('say "6/10 Web UI"'):text.index('say "7/10')]
+    download = ui.index('curl -fsSL -o "/tmp/$ui_asset"')
+    assert download < ui.index("nodejs.org/dist")                  # prebuilt before Node
+    assert 'sha256sum -c "$ui_asset.sha256"' in ui                  # verified, not trusted
+    assert "rev-parse HEAD:namma_agent/webui" in ui and "cut -c1-12" in ui
+    assert 'namma-agent-webui-$ui_ver-$ui_tree.tar.gz' in ui
+    # An update must never keep a stale UI: the installed tree is recorded and compared.
+    assert '"$ui_have" = "$ui_tree"' in ui
+    assert ui.count(".source-tree") >= 2                            # read, and written after a build
+
+
+def test_release_publishes_the_ui_the_installer_looks_for():
+    wf = yaml.safe_load((ROOT / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8"))
+    steps = wf["jobs"]["webui"]["steps"]
+    script = "\n".join(s.get("run", "") for s in steps)
+    assert "npm ci" in script and "npm run build" in script
+    # Same tree hash recipe and asset name as deploy/install.sh, or the download 404s.
+    assert "git rev-parse HEAD:namma_agent/webui | cut -c1-12" in script
+    assert 'ASSET="namma-agent-webui-$VER-$TREE.tar.gz"' in script
+    assert "sha256sum" in script and ".source-tree" in script
+    uploads = [s for s in steps if s.get("uses", "").startswith("softprops/action-gh-release")]
+    assert uploads and uploads[0]["with"]["files"] == "webui-dist/*"

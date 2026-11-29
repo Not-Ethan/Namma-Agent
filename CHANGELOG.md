@@ -3,6 +3,30 @@
 All notable changes to this project are documented here. The format is loosely
 based on [Keep a Changelog](https://keepachangelog.com/).
 
+## [2.4.1] — 2026-11-30
+
+A server-install release: the one-line VPS installer now finishes in minutes on a
+1 GB box (Oracle Always-Free) instead of hanging or building for over an hour.
+
+### Fixed
+- **The installer downloads the prebuilt web UI.** Every release now attaches
+  `namma-agent-webui-<ver>-<tree>.tar.gz` (+ `.sha256`). `deploy/install.sh` uses it
+  when it was built from exactly the checked-out UI source (git tree hash), verifies
+  the checksum, and only builds with Node as a fallback. On a 1 GB box the Vite build
+  spent over an hour swapping.
+- **Updates never keep a stale UI.** The installed UI records the source it came from
+  (`dist/.source-tree`). Re-running the installer replaces the UI only when the source
+  changed. Before, an existing `dist/` was kept forever.
+- **No more hang on a needrestart dialog.** apt runs non-interactively
+  (`DEBIAN_FRONTEND=noninteractive`, `NEEDRESTART_MODE=a`, `NEEDRESTART_SUSPEND=1`).
+  On a stock Ubuntu 22.04 box, a "Pending kernel upgrade" dialog stopped `curl … | sudo bash`.
+- **The Node fallback works on Ubuntu 22.04.** apt's Node 12 can't run Vite, so the
+  installer fetches a checksum-verified Node 22 LTS (x64 or arm64) into a private
+  folder. The build also gets a 1.5 GB heap, backed by the swap file, so it no longer
+  dies with "JavaScript heap out of memory".
+- Re-running the installer on a box where `/opt/namma-agent` belongs to the `namma`
+  user no longer trips git's "dubious ownership" check.
+
 ## [2.4.0] — 2026-11-29
 
 The first release of the **Namma Agent desktop app** and the **Android app**, a
