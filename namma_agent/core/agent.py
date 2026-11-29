@@ -1373,7 +1373,11 @@ class Agent:
                 # the same element instead of remounting it.
                 data = getattr(result, "data", None) or {}
                 media_md = ""
-                if result.ok and isinstance(data, dict):
+                # A screened web page that tripped the injection rules is untrusted
+                # DATA for the model, never answer text: its result once carried the
+                # page's `url`, which this media path took for a generated artifact
+                # and pasted the whole flagged page into the reply (2026-11-30).
+                if result.ok and isinstance(data, dict) and not data.get("flagged"):
                     if data.get("url") and not _have(data["url"]):
                         media_md = surface_media(result.as_message_content())
                     # A diagram that couldn't be rendered to an image degrades to an

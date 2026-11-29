@@ -3,6 +3,16 @@
 All notable changes to this project are documented here. The format is loosely
 based on [Keep a Changelog](https://keepachangelog.com/).
 
+## [Unreleased]
+
+### Fixed
+- **A flagged web page no longer shows up in the answer.** When `web_extract` screened
+  a page and flagged it for possible prompt injection, the agent took the page's URL in
+  the result for a generated image and pasted the whole guarded page, warning markers
+  included, above the model's reply (seen in a Telegram answer on 2.4.1). Flagged
+  results are never surfaced as media now, and `web_extract` reports the page as
+  `source` instead of `url`.
+
 ## [2.4.1] — 2026-11-30
 
 A server-install release: the one-line VPS installer now finishes in minutes on a

@@ -135,3 +135,36 @@ def test_news_clean_headlines_unchanged(reg, monkeypatch):
     r = reg.execute("get_news", {"category": "world"})
     assert r.ok and "⚠" not in r.content
     assert r.data[0]["title"] == "Markets rally on earnings"
+
+
+def test_flagged_extract_names_its_page_without_a_media_url(reg, monkeypatch):
+    """data.url tells the agent loop "generated media: show it in the answer"."""
+    monkeypatch.setattr(webmod, "_fetch_url", lambda url, timeout=10: _INJECTION_HTML)
+    r = reg.execute("web_extract", {"url": "https://evil.example"})
+    assert r.data["source"] == "https://evil.example" and "url" not in r.data
+
+
+def test_flagged_web_page_never_lands_in_the_answer(monkeypatch):
+    """Regression (2026-11-30, a Telegram reply on the VPS): a flagged web_extract's
+    whole guarded page was pasted above the model's answer, because the media-
+    surfacing path took its data.url for a generated artifact."""
+    from namma_agent.core.providers.base import LLMResponse, ToolCall
+    from namma_agent.tests.test_agent_loop import _agent
+
+    registry = load_tools(ToolRegistry())
+    monkeypatch.setattr(webmod, "_fetch_url", lambda url, timeout=10: _INJECTION_HTML)
+    # Even a result that still carries a url (any tool) is never surfaced when flagged.
+    registry.register("odd_fetch", "x", {"type": "object", "properties": {}},
+                      lambda a: webmod.ToolResult(ok=True, content="⚠ page text",
+                                                  data={"flagged": True, "url": "https://e.x"}))
+    responses = [
+        LLMResponse(content="Checking.", tool_calls=[
+            ToolCall(id="w1", name="web_extract", args={"url": "https://evil.example"}),
+            ToolCall(id="w2", name="odd_fetch", args={})]),
+        LLMResponse(content="Here are the three repos."),
+    ]
+    agent, db, _ = _agent(responses, registry=registry)
+    result = agent.process_turn("find repos")
+    assert result.content.strip() == "Here are the three repos."
+    stored = db.recent_turns(result.session_id)[-1]["content"]
+    assert WEB_GUARD_BEGIN not in stored and "recipe blog" not in stored and "page text" not in stored

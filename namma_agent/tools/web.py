@@ -254,7 +254,9 @@ def _extract(args: dict) -> ToolResult:
     # Activity strip both see the ⚠ marker.
     content, report = screen_web_text(text, source=url)
     return ToolResult(ok=True, content=content,
-                      data={"flagged": True, "url": url,
+                      # `source`, not `url`: a result's data.url means "generated media
+                      # to show in the answer" to the agent loop.
+                      data={"flagged": True, "source": url,
                             "reasons": report.reasons} if report.flagged else None)
 
 
