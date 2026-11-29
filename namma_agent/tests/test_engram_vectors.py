@@ -92,7 +92,9 @@ def test_embedder_backoff_grows_then_resets(monkeypatch):
     e._note_failure("boom")
     first = e._blocked_until
     e._note_failure("boom")
-    assert e._blocked_until - first >= e.COOLDOWN_S      # doubling
+    # doubling. A float tolerance: on a coarse clock (Windows, py<3.13) both reads are
+    # the same instant and (t+120)-(t+60) can be 59.999… (CI, 2026-11-29).
+    assert e._blocked_until - first >= e.COOLDOWN_S - 1e-6
     for _ in range(20):
         e._note_failure("boom")
     assert e._blocked_until <= time.monotonic() + e.MAX_COOLDOWN_S + 1   # capped
