@@ -4,7 +4,7 @@
 > and technical decisions. It replaced `Namma_Agent_Port.md` (Hermes parity) and
 > `STAND_OUT.md` (stand-out plan) on 2026-11-25. Both live on in git history.
 >
-> **Last updated:** 2026-11-30 · **Version:** 2.4.1 · **Tests:** see §1
+> **Last updated:** 2026-11-30 · **Version:** 2.4.2 · **Tests:** see §1
 
 ## How to use this file (rules)
 
@@ -32,11 +32,11 @@
 
 | | |
 |---|---|
-| Version | 2.4.1 (`namma_agent/version.py`; `desktop/package.json` matches) |
+| Version | 2.4.2 (`namma_agent/version.py`; `desktop/package.json` matches) |
 | Test suite | **1,856 passed, 3 skipped** (2026-11-30, .env BOM fix; 1,855 after the flagged-page fix; 1,853 at release 2.4.1; 1,849 after the 2.4.0 release fixes; 1,848 after Phase 8 round 7; 1,847 after round 6; 1,844 after round 5; 1,843 after round 4: on-device agent, sub-agents on Android, real default model, hosted reconnect; 1,838 after round 3: hosted-agent mode, QR web links, mobile contract test; 1,805 after the Android restyle; 1,801 after Phase 8 gateway + Telegram revamp; 1,777 after Phase 12 round 5; 1,759 after the doubt desk; 1,753 after Phase 12 round 4; 1,747 after round 3; 1,742 after round 2; 1,735 after Phases 12–14 + BUG-20; 1,686 after Phase 11 round 4 + turn errors; 1,682 after round 3; desktop shell 13 passed; 1,669 after round 2; 1,646 after round 1; desktop shell 11 passed; 1,604 at Phase 9 complete: W1-W4 + Phase 10; desktop shell 9 passed; 1,583 at the integration; 1,440 after W1 slice 6; 1,439 after slice 5; 1,437 after slice 4; 1,424 after slice 1; 1,420 after Phase 5/6; 1,312 after Phase 3) |
 | Web UI tests | **181 passed** — `cd namma_agent/webui && npm test` (Vitest + React Testing Library; 179 after Phase 8 round 6; 177 after Phase 8 round 5; 169 after the Android restyle; 168 after Phase 8; 165 before Phase 8; 143 before Phases 12–13; 118 at Phase 9 complete; 106 at the Phase 9 integration; 84 after W1 slice 6; 63 after W1 slice 5; 51 after slice 4; 38 after slice 3; 34 after slice 2; 29 after slice 1) |
 | Run | `python -m namma_agent --server` → http://127.0.0.1:8000 (desktop: `python -m namma_agent`) |
-| Android | `cd mobile/android && ./gradlew assembleDebug testDebugUnitTest` (JAVA_HOME = Android Studio's JBR; JDK 26's jlink breaks the build) · **58 unit/screen tests** (+1 opt-in live) · desktop shell 29 · desktop shell **29 passed** |
+| Android | `cd mobile/android && ./gradlew assembleDebug testDebugUnitTest` (JAVA_HOME = Android Studio's JBR; JDK 26's jlink breaks the build) · **58 unit/screen tests** (+1 opt-in live) · desktop shell 29 · desktop shell **30 passed** |
 | Phone testing | `python -m namma_agent serve --lan` or `--tunnel cloudflared` → scan the printed QR in the app |
 | Test | `.venv/Scripts/python.exe -m pytest namma_agent/tests -q` (no API key needed) |
 | Lint | `.venv/Scripts/python.exe -m ruff check namma_agent` |
@@ -2609,6 +2609,7 @@ From `STAND_OUT.md`:
 
 ## 10. Change log
 
+- **2026-11-30 (release 2.4.2: desktop boot pages load):** recording D10 on the installed 2.4.0 desktop app, Settings → Devices → "Use a hosted agent…" showed a blank window. Remote debugging (`--remote-debugging-port`) showed `chrome-error://chromewebdata/`, and direct navigation to the bundled `connect.html` failed with `ERR_FILE_NOT_FOUND` in every URL form. Cause: the release fuse `grantFileProtocolExtraPrivileges: false` (electron-builder.yml, ae806a4) stops `file://` from reading inside `app.asar`, and the shell loaded its boot pages (connect/splash/error/reconnect) via `file://`. So hosted mode could not be set up from any packaged Windows build since 2.4.0. Fix: new `desktop/src/pages.js` serves the pages on a privileged `namma-page://app/<file>` scheme (`protocol.handle`, the main process's asar-aware fs, a plain file name with a known type only, no paths). `main.js` builds page URLs with it, and `isBootPage` / `will-navigate` check the scheme. The fuse stays on. New desktop test (URL shape, every page resolves, traversal/other-host/unknown-type rejected, no `file://` page URL left in main.js, scheme registered before ready). Desktop shell 30 passed. Verified on a local packaged build (`npm run dist:dir`, fuses applied): `host.change("configure")` lands on `namma-page://app/connect.html` with its heading, the SSH form and the desktop API. Version 2.4.2, CHANGELOG 2.4.2 (this plus the flagged-page and .env BOM fixes).
 - **2026-11-30 (fix: .env with a byte-order mark):** the demo desktop profile opened on the first-run wizard although its `.env` held the OpenAI key: the launch kit's `set_keys.ps1` wrote it with PowerShell 5.1 `Set-Content -Encoding utf8`, which adds a BOM, and `config._load_env_path` read it as plain utf-8, so the first key became `﻿OPENAI_API_KEY`. Now read as `utf-8-sig`. New test `test_load_dotenv_reads_a_file_saved_with_a_bom` (fails on the old code). `set_keys.ps1` writes without a BOM. Python 1,856 passed, 3 skipped.
 - **2026-11-30 (launch kit: session 1 recordings):** recorded in `D:\NammaLaunch\clips`:
   - **T02:** a clean 2.4.1 install on the stock 1 GB box, 13 min 40 s. It ends on the installer summary; the access token shown there was rotated on the server afterwards.

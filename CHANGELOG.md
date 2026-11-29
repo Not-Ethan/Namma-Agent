@@ -3,9 +3,17 @@
 All notable changes to this project are documented here. The format is loosely
 based on [Keep a Changelog](https://keepachangelog.com/).
 
-## [Unreleased]
+## [2.4.2] — 2026-11-30
+
+A fix release: the desktop app's hosted mode works again on Windows, and two bugs found
+while recording the launch video are fixed.
 
 ### Fixed
+- **The desktop app's own screens load.** Release builds turn off the
+  `grantFileProtocolExtraPrivileges` fuse, which stops `file://` from reading inside
+  `app.asar`. The connect screen ("Use a hosted agent…"), splash, error and reconnect
+  pages all loaded blank on the installed app, so hosted mode couldn't be set up. They
+  are now served through a private `namma-page://` scheme, and the fuse stays on.
 - **A flagged web page no longer shows up in the answer.** When `web_extract` screened
   a page and flagged it for possible prompt injection, the agent took the page's URL in
   the result for a generated image and pasted the whole guarded page, warning markers

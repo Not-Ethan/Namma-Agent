@@ -389,3 +389,33 @@ test("hosted: the shell keeps the profile on 'use this computer' and retries ins
   assert.match(preload, /useHosted/);
   assert.match(preload, /forgetHosted/);
 });
+
+test("boot pages: served on namma-page://, never file:// (the release fuse blocks file:// in app.asar)", () => {
+  const pages = require("../src/pages");
+  const dir = path.join(__dirname, "..", "src", "pages");
+  const url = pages.pageUrl("connect.html", "bg=&name=Namma+Agent&mode=hosted");
+  assert.equal(url, "namma-page://app/connect.html?bg=&name=Namma+Agent&mode=hosted");
+  assert.ok(pages.isPageUrl(url));
+  const hit = pages.resolvePage(dir, url);
+  assert.equal(hit.file, path.join(dir, "connect.html"));
+  assert.match(hit.type, /^text\/html/);
+  assert.equal(pages.resolvePage(dir, "namma-page://app/icon.png").type, "image/png");   // splash's relative <img>
+  for (const f of ["connect.html", "splash.html", "error.html", "reconnect.html", "icon.png"]) {
+    assert.ok(require("fs").existsSync(pages.resolvePage(dir, pages.pageUrl(f)).file), f);
+  }
+  // Nothing outside the pages folder, no other host, no unknown types.
+  for (const bad of ["namma-page://app/..%2Fmain.js", "namma-page://app/%2E%2E%5Cmain.js", "namma-page://app/sub/x.html",
+    "namma-page://app/.hidden.html", "namma-page://evil/connect.html", "namma-page://app/main.json", "file:///C:/x/connect.html",
+    "not a url"]) {
+    assert.equal(pages.resolvePage(dir, bad), null, bad);
+  }
+  assert.equal(pages.isPageUrl("file:///C:/app.asar/src/pages/connect.html"), false);
+
+  const src = require("fs").readFileSync(path.join(__dirname, "..", "src", "main.js"), "utf8");
+  assert.doesNotMatch(src, /`file:\/\//);                        // no page URL built on file://
+  assert.doesNotMatch(src, /startsWith\("file:\/\/"\)/);
+  const reg = src.indexOf("pages.registerPageScheme(protocol)");
+  const ready = src.indexOf("app.whenReady()");
+  assert.ok(reg > 0 && reg < ready, "scheme registered before ready");
+  assert.ok(src.indexOf("pages.servePages(protocol") > ready, "served once ready");
+});

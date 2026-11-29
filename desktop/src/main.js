@@ -10,9 +10,14 @@
 "use strict";
 
 const { app, BrowserWindow, Menu, Notification, Tray, clipboard, dialog, globalShortcut, ipcMain,
-  nativeImage, nativeTheme, powerMonitor, safeStorage, screen, session, shell } = require("electron");
+  nativeImage, nativeTheme, powerMonitor, protocol, safeStorage, screen, session, shell } = require("electron");
 const fs = require("fs");
 const path = require("path");
+const pages = require("./pages");
+
+// Boot pages are served on namma-page:// (see pages.js); the scheme has to be
+// registered before the app is ready.
+pages.registerPageScheme(protocol);
 
 const { Backend, locate, pickPort } = require("./backend");
 const { RemoteBackend, pairRemote, call: callUrl } = require("./remote");
@@ -149,9 +154,9 @@ const getWindow = () => (win && !win.isDestroyed() ? win : null);
 const pagesUrl = (file, extra = {}) => {
   const t = store.get("theme") || {};
   const q = new URLSearchParams({ bg: t.bg || "", fg: t.fg || "", name: appName(), ...extra });
-  return `file://${path.join(__dirname, "pages", file).replace(/\\/g, "/")}?${q}`;
+  return pages.pageUrl(file, q.toString());
 };
-const isBootPage = (wc) => (wc.getURL() || "").startsWith("file://");
+const isBootPage = (wc) => pages.isPageUrl(wc.getURL() || "");
 const isAppUrl = (url) => {
   if (!backend || !backend.port || typeof url !== "string") return false;
   return url === backend.url || url.startsWith(`${backend.url}/`);
@@ -245,7 +250,7 @@ function createWindow() {
     return { action: "deny" };
   });
   wc.on("will-navigate", (e, url) => {
-    if (isAppUrl(url) || url.startsWith("file://")) return;
+    if (isAppUrl(url) || pages.isPageUrl(url)) return;
     e.preventDefault();
     if (/^https?:\/\//i.test(url)) shell.openExternal(url);
   });
@@ -963,6 +968,7 @@ app.on("second-instance", (_e, argv) => {
 app.on("open-url", (e, url) => { e.preventDefault(); if (app.isReady()) handleDeepLink(url); else pendingLink = url; });
 
 app.whenReady().then(() => {
+  pages.servePages(protocol, path.join(__dirname, "pages"));
   if (app.isPackaged) app.setAsDefaultProtocolClient(PROTOCOL);
   ensureToastShortcut();
   Menu.setApplicationMenu(null);
