@@ -560,3 +560,28 @@ def test_web_children_get_evidence_discipline_and_long_reports(tmp_path):
     files = SubagentPersona(None, role="leaf", depth=1, tool_names=["read_file"]).system_prompt()
     assert "EVIDENCE:" in web and "not found" in web and "EVIDENCE:" not in files
     assert DEFAULT_SUMMARY_CHARS >= 20000
+
+
+def test_child_token_budget_has_a_working_floor():
+    """2026-11-30: a model asked for max_tokens=1200 per child; one round already
+    re-sends the child's prompt and tools (~3-4k), so every child stopped 'partial'."""
+    from namma_agent.core.delegation import MIN_CHILD_TOKEN_BUDGET, child_token_budget
+    assert child_token_budget(1200) == MIN_CHILD_TOKEN_BUDGET
+    assert child_token_budget(MIN_CHILD_TOKEN_BUDGET + 5000) == MIN_CHILD_TOKEN_BUDGET + 5000
+    for off in (0, None, "", -5, "lots"):
+        assert child_token_budget(off) == 0          # 0/absent/invalid = no budget
+
+
+def test_a_tiny_requested_token_budget_still_lets_the_child_finish(tmp_path):
+    def script(goal, messages, tools):
+        if not any(m.get("role") == "tool" for m in messages):
+            return LLMResponse(content="", tool_calls=[ToolCall(id="1", name="web_search", args={})],
+                               usage={"input_tokens": 3500, "output_tokens": 50})
+        return LLMResponse(content="the answer", usage={"input_tokens": 3600, "output_tokens": 40})
+
+    reg, _, _, _, events, _ = _wire(script, tmp_path=tmp_path)
+    r = reg.execute("delegate_task", {"goal": "research one option", "budget": {"max_tokens": 1200}})
+    res = r.data["results"][0]
+    assert res["status"] == "completed", res
+    final = [p["run"] for e, p in events if e == "subagent"][-1]
+    assert final["meta"]["stats"]["max_tokens"] == 20000

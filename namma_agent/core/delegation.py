@@ -58,6 +58,12 @@ DEFAULT_CONCURRENCY = 3
 DEFAULT_BACKGROUND_WORKERS = 2
 #: Step cap for a child when neither the parent nor the budget sets one.
 DEFAULT_STEPS = 25
+#: Smallest token budget a child runs under (budget.max_tokens; 0 = off). The budget
+#: counts every round's billable tokens, and one round already re-sends the child's
+#: system prompt and tool definitions (~3-4k). A model asked for 1,200 per child
+#: (2026-11-30 launch recording), so all three stopped "partial" after their first
+#: search and the parent redid the work. Smaller asks are raised to this.
+MIN_CHILD_TOKEN_BUDGET = 20000
 DEFAULT_SUMMARY_CHARS = 20000   # 6000 clipped two-item research reports mid-table (2026-11-27 run review)
 #: Most children one delegate_task call may ask for.
 MAX_TASKS = 8
@@ -78,6 +84,22 @@ _CURRENT_RUN: contextvars.ContextVar[Optional[str]] = contextvars.ContextVar(
 
 def current_run_id() -> Optional[str]:
     return _CURRENT_RUN.get()
+
+
+def child_token_budget(requested) -> int:
+    """A child's turn token budget from ``budget.max_tokens``: 0/absent/invalid means
+    no budget; anything smaller than :data:`MIN_CHILD_TOKEN_BUDGET` is raised to it."""
+    try:
+        wanted = int(requested or 0)
+    except (TypeError, ValueError):
+        return 0
+    if wanted <= 0:
+        return 0
+    if wanted < MIN_CHILD_TOKEN_BUDGET:
+        logger.info("[delegate] token budget %d is below one working round — using %d",
+                    wanted, MIN_CHILD_TOKEN_BUDGET)
+        return MIN_CHILD_TOKEN_BUDGET
+    return wanted
 
 
 def _now() -> str:
@@ -533,10 +555,7 @@ class DelegationManager:
                           tool_loop_limit=self._step_limit(spec), max_history_turns=4,
                           compact_history=False, verify_after_writes=False)
             child.usage_kind = "delegate"
-            try:
-                child.turn_token_budget = max(0, int(spec["budget"].get("max_tokens") or 0))
-            except (TypeError, ValueError):
-                child.turn_token_budget = 0
+            child.turn_token_budget = child_token_budget(spec["budget"].get("max_tokens"))
             run["child_session_id"] = self.db.create_session_in(
                 kind="subagent", persona=persona.id)
             self._persist(run)

@@ -1289,7 +1289,10 @@ def register_agent_tools(registry: ToolRegistry, agent, provider, db,
 
     _budget_schema = {
         "type": "object",
-        "description": "limits for each child: max_steps (tool rounds), max_tokens",
+        "description": ("limits for each child: max_steps (tool rounds), max_tokens (the "
+                        "child's whole turn: every round's input + output, and each round "
+                        "re-sends its prompt and tools, ~4k; below 20000 is raised to 20000; "
+                        "usually omit it)"),
         "properties": {"max_steps": {"type": "integer"}, "max_tokens": {"type": "integer"}},
     }
     _toolsets_schema = {

@@ -3,6 +3,15 @@
 All notable changes to this project are documented here. The format is loosely
 based on [Keep a Changelog](https://keepachangelog.com/).
 
+## [Unreleased]
+
+### Fixed
+- **Sub-agents get a token budget they can work in.** `delegate_task`'s `budget.max_tokens`
+  counts every round's input and output, and each round re-sends the child's prompt and
+  tools (~4k). A model that asked for 1,200 per child left all of them stopping "partial"
+  after one search. Budgets below 20,000 are raised to 20,000, and the tool schema now
+  says what the number covers.
+
 ## [2.4.2] — 2026-11-30
 
 A fix release: the desktop app's hosted mode works again on Windows, and two bugs found
