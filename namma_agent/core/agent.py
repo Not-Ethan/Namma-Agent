@@ -272,6 +272,17 @@ def _room_text(text: str, room) -> str:
         return m.group(0)
 
     text = _ANY_FENCE_JSON_RE.sub(_json_card, text)
+
+    # Left OPEN at the end of the model's text (no closing ```), a typed card
+    # swallowed everything after it, the real ask_question card included, so the
+    # check showed as raw JSON (2026-11-30). Drop an unclosed trailing block that is
+    # a question/replies fence or holds a question spec.
+    if text.count("```") % 2 == 1:
+        start = text.rfind("```")
+        tail = text[start:]
+        lang = tail[3:].split("\n", 1)[0].strip().lower()
+        if lang in ("question", "replies") or '"qtype"' in tail:
+            text = text[:start]
     return re.sub(r"\n{3,}", "\n\n", text).strip()
 
 

@@ -19,6 +19,9 @@ based on [Keep a Changelog](https://keepachangelog.com/).
 - **The approval card asks in plain words.** It reused the activity log's past-tense
   labels, so a pending delete read "Needs your approval to run Deleted a file". It now
   reads "Needs your approval to delete a file — <path>".
+- **Learning Room checks no longer show as raw JSON.** When the teacher model typed its
+  own question block and left it unclosed, the real question card after it was swallowed
+  into one code block. An unclosed typed question block is now dropped like a closed one.
 
 ## [2.4.2] — 2026-11-30
 

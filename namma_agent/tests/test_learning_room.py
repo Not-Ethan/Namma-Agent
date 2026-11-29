@@ -750,3 +750,20 @@ def test_question_json_typed_into_a_code_block_is_stripped():
     text = 'Try this.\n\n```json\n{"qtype": "short", "prompt": "Classify it"}\n```\n\n```json\n{"a": 1}\n```'
     out = _room_text(text, {"role": "Magister"})
     assert "qtype" not in out and '{"a": 1}' in out
+
+
+def test_an_unclosed_typed_question_block_is_dropped():
+    """2026-11-30 (gpt-5.4-mini, Learning Room): the model typed its own ```question
+    block and never closed it, so the real ask_question card appended after it was
+    swallowed into one code block and the check showed as raw JSON."""
+    from namma_agent.core.agent import _room_text
+    room = {"role": "Magister"}
+    text = ('What happens here?\n\n```rust\nlet b = a;\n```\n\n```question\n'
+            '{"qtype":"single","prompt":"After `let b = a;`…","options":["x","y"],"answer":1}\n')
+    out = _room_text(text, room)
+    assert "qtype" not in out and out.endswith("```rust\nlet b = a;\n```")
+    assert out.count("```") % 2 == 0
+    # An unclosed ```json holding a spec goes too; an unclosed code block that isn't a card stays.
+    assert "qtype" not in _room_text('Look:\n\n```json\n{"qtype": "short", "prompt": "Why?"}', room)
+    kept = _room_text("Run this:\n\n```bash\ncargo run", room)
+    assert kept.endswith("```bash\ncargo run")
