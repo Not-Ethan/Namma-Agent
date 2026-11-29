@@ -23,6 +23,13 @@
 #                          resident); memory recall stays keyword-only
 set -euo pipefail
 
+# Never stop to ask. On Ubuntu 22.04+ apt runs needrestart, which can open a
+# full-screen "Pending kernel upgrade" / "outdated daemons" dialog mid-install;
+# under `curl ... | sudo bash` that dialog hangs the install waiting for a key.
+export DEBIAN_FRONTEND=noninteractive
+export NEEDRESTART_MODE=a        # restart services automatically, no prompt
+export NEEDRESTART_SUSPEND=1     # skip needrestart's apt hook during this run
+
 REPO_URL="${NAMMA_REPO:-https://github.com/SanthoshReddy352/Namma-Agent.git}"
 INSTALL_DIR="${NAMMA_INSTALL_DIR:-/opt/namma-agent}"
 RUN_USER=namma

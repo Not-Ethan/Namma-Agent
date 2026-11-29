@@ -58,6 +58,17 @@ def test_install_sh_safety_rails():
     assert "\r" not in text                          # CRLF would break bash on the box
 
 
+def test_install_sh_never_waits_for_a_dialog():
+    """Under `curl | sudo bash` a needrestart/debconf dialog hangs the install
+    (hit on a stock Oracle Ubuntu 22.04 box, 2026-11-29): apt must run
+    non-interactively, set before the first apt-get."""
+    text = (ROOT / "deploy" / "install.sh").read_text(encoding="utf-8")
+    first_apt = text.index("apt-get")
+    for line in ("export DEBIAN_FRONTEND=noninteractive", "export NEEDRESTART_MODE=a",
+                 "export NEEDRESTART_SUSPEND=1"):
+        assert line in text and text.index(line) < first_apt, line
+
+
 def test_install_sh_bash_syntax():
     bash = shutil.which("bash")
     if not bash:

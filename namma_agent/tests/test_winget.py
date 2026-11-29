@@ -70,7 +70,9 @@ def test_desktop_target_is_the_default_and_points_at_the_nsis_setup(tmp_path):
         assert inst["Protocols"] == ["namma"]
         assert inst["Installers"][0]["InstallerUrl"].endswith("/v0.0.2/NammaAgentSetup-0.0.2.exe")
         assert inst["Installers"][0]["InstallerSha256"] == mod.sha256_of(exe)
-        assert "InstallerSwitches" not in inst          # winget drives NSIS's /S itself
+        # Declared explicitly (NSIS's default is /S anyway): winget-pkgs' metadata check wants
+        # the same properties as the previous version, which had switches (c4db742).
+        assert inst["InstallerSwitches"] == {"Silent": "/S", "SilentWithProgress": "/S"}
     finally:
         shutil.rmtree(GEN.parent / "manifests", ignore_errors=True)
 
