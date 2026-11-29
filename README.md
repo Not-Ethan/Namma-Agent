@@ -82,6 +82,14 @@ it remembers you — that's Namma.
 
 ### Install the desktop app (Windows, recommended)
 
+One line, from PowerShell or a terminal:
+
+```powershell
+winget install SanthoshReddy352.NammaAgent
+```
+
+Or by hand:
+
 1. Open the **[latest release](https://github.com/SanthoshReddy352/Namma-Agent/releases/latest)**
    and download **`NammaAgentSetup-<version>.exe`**.
 2. Run it. It installs for your user only (no admin prompt) into

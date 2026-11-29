@@ -161,8 +161,10 @@ You don't need to activate the venv — the launcher re-execs into the project's
   XDG autostart entry.
 - **Notifications** are real Action-Center toasts with **Reply** and **Open**
   buttons that jump into the chat UI.
-- **winget:** once a release is published to the winget community repo,
-  `winget install namma-agent` works too (maintainers: see
+- **winget (one line):** `winget install SanthoshReddy352.NammaAgent` installs the
+  desktop app (from 2.4.0; earlier versions installed the classic installer app), and
+  `winget upgrade SanthoshReddy352.NammaAgent` updates it. A new version appears in
+  winget once its manifest PR is merged into microsoft/winget-pkgs (maintainers: see
   `installers/winget/README.md`).
 
 ---

@@ -36,6 +36,16 @@ winget-pkgs expects.
    PR (or use `wingetcreate submit`). Moderation bots re-validate the hash and
    the silent install.
 
+2.4.0 was submitted without a clone (winget-pkgs is huge): `gh repo sync
+SanthoshReddy352/winget-pkgs`, create a branch from upstream `master` with
+`gh api .../git/refs`, PUT the three files with `gh api .../contents/...`, then
+`gh pr create --repo microsoft/winget-pkgs` with the repo's PR checklist
+([#492454](https://github.com/microsoft/winget-pkgs/pull/492454)).
+
+**Never rebuild or re-tag a release after its manifest is submitted.** The manifest pins
+the installer's SHA-256; a rebuilt `NammaAgentSetup-<ver>.exe` has a different hash and
+`winget install` fails with a hash mismatch. Fix a release by shipping a new version.
+
 Notes:
 
 - The **silent switch is `--cli`** — the installer app's unattended mode
