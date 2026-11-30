@@ -3,6 +3,14 @@
 All notable changes to this project are documented here. The format is loosely
 based on [Keep a Changelog](https://keepachangelog.com/).
 
+## [Unreleased]
+
+### Fixed
+- **Re-running the server installer restarts the agent.** Re-running `deploy/install.sh`
+  is the documented update, but it used `systemctl enable --now`, which leaves a running
+  service on the old code. It now restarts the service. (The installer is fetched from
+  `main`, so this applies to every install from now on.)
+
 ## [2.4.3] — 2026-11-30
 
 More fixes found while recording the launch demos: sub-agents, the memory graph, the

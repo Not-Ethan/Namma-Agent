@@ -247,7 +247,10 @@ else
   sed "s|__INSTALL_DIR__|$INSTALL_DIR|g" "$INSTALL_DIR/deploy/namma-agent.service" \
     > /etc/systemd/system/namma-agent.service
   systemctl daemon-reload
-  systemctl enable --now namma-agent
+  systemctl enable namma-agent
+  # restart, not just start: re-running this script IS the update, and "enable --now"
+  # leaves an already-running service on the old code (seen updating 2.4.2 -> 2.4.3).
+  systemctl restart namma-agent
 fi
 
 say "10/10 Done"

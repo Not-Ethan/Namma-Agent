@@ -54,7 +54,11 @@ def test_install_sh_safety_rails():
     assert "--dry-run" in text                       # documented + parsed
     assert "swapon" in text and "/swapfile" in text  # the survival step
     assert "token_urlsafe" in text                   # generates the access token
-    assert "systemctl enable --now namma-agent" in text
+    assert "systemctl enable namma-agent" in text
+    # Re-running the installer is the update: the service must restart onto the new
+    # code ("enable --now" left a running 2.4.2 service in place after updating to 2.4.3).
+    assert "systemctl restart namma-agent" in text
+    assert "enable --now namma-agent" not in text
     assert "\r" not in text                          # CRLF would break bash on the box
 
 
