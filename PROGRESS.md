@@ -2609,6 +2609,11 @@ From `STAND_OUT.md`:
 
 ## 10. Change log
 
+- **2026-11-30 (CI: two ubuntu jobs red on 752ac0d):** two problems, neither of them an app bug.
+  - **ubuntu py3.12:** `test_background_pool_is_bounded_and_reports_back_into_the_chat` failed on a test race. A background run's status turns final inside `_execute`, and `_report` writes the chat turn and sends it a moment later. The test now waits for both reports and both sends (5 s cap). Reproduced by delaying `_report` 0.4 s: the old test fails and the new one passes.
+  - **ubuntu py3.14:** the Ubuntu apt mirror dropped the connection in "Install system audio libs". The step now uses `Acquire::Retries=5`, tries up to three times, and checks `portaudio19-dev` is installed.
+  - Full suite: 1,866 passed, 3 skipped.
+
 - **2026-11-30 (2.4.4 deployed; winget 2.4.4 prepared):** Release v2.4.4 (970fa26) green on all 7 jobs, 11 assets.
   - **VPS:** updated by re-running `install.sh`. The service restarted onto v2.4.4 by itself (ActiveEnterTimestamp = the run, so the restart fix is confirmed on the real box). The prebuilt UI `a97007ee33ae` was installed with no Node.
   - **Desktop:** the owner's installed app was updated to 2.4.4 with its silent setup (digest = GitHub's). The owner's `desktop-settings.json` is byte-identical.

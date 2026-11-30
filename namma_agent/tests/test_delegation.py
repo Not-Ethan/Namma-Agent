@@ -273,6 +273,16 @@ def test_background_pool_is_bounded_and_reports_back_into_the_chat(tmp_path):
     release.set()
     wait_for(mgr, a)
     wait_for(mgr, b)
+    # A run's status turns final inside _execute; its report is written into the chat
+    # (and sent) a moment later by _report. Wait for the reports themselves, or a slow
+    # runner reads the chat in between (ubuntu py3.12 CI, 2026-11-30).
+    def reported() -> bool:
+        turns = [t["content"] for t in db.recent_turns(chat, 10)]
+        return (any("bg report first" in t for t in turns) and any("bg report second" in t for t in turns)
+                and len(comms.sent) == 2)
+    deadline = time.time() + 5
+    while not reported() and time.time() < deadline:
+        time.sleep(0.02)
     turns = [t["content"] for t in db.recent_turns(chat, 10)]
     assert any("bg report first" in t for t in turns)
     assert any("bg report second" in t for t in turns)
