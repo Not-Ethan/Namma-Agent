@@ -2609,6 +2609,14 @@ From `STAND_OUT.md`:
 
 ## 10. Change log
 
+- **2026-11-30 (launch kit: session 4, phone clips):** recorded on the 2.4.3 APK, installed over adb after checking its digest. The owner allowed notifications.
+  - **P03 (2 min 50 s, two phone parts joined):** "Run the agent on this phone", OpenAI, the owner pastes the key (masked), `gpt-5.4-mini`, Save and test, then "What can you do on this phone without a computer?" streamed.
+  - **P06 (72 s):** an alarm plus a reminder. Clock opens pre-filled (the user taps ✓), then "Used 2 tools". This surfaced the 20:59 label bug, fixed above. The demo alarm was deleted afterwards; the owner's own alarms were untouched.
+  - **P04 (87 s):** themes (Imperium, Classic, Light, then back to System/Default), then two parallel sub-agents (WFH pros / cons) with the "Sub-agents · 2 done" strip. The memory graph part was dropped: the on-device memory list has no graph view yet.
+
+  The phone is restored (demo status bar off, Do Not Disturb off, stay-awake off). The Namma app stays installed with the owner's key sealed in its keystore and a 9 PM reminder pending.
+
+  Left: T03 (winget still lists 2.4.0), then voice, music and the edit.
 - **2026-11-30 (Android: reminder label):** recording P06 on the on-device agent (2.4.3 APK), "remind me at 9 PM" was confirmed as "Reminder set for Mon 30 Nov, 20:59". The WorkManager delay was computed correctly from the parsed time, but the label was rebuilt as `ZonedDateTime.now().plusSeconds(delayMs / 1000)` (a later 'now' plus a truncated delay). `PhoneTools.scheduleReminder` now computes the due instant once via new `reminderDueMillis` and labels that via `reminderLabel`. New `ReminderTimeTest` (9 PM labels 21:00 from a mid-second now; in_minutes; past or unreadable times are errors). Android unit tests 61 passed, 1 skipped (58 before). Ships in the next release.
 - **2026-11-30 (launch kit: D01 + a vault isolation gap):** D01 recorded (85 s) on the installed 2.4.3 app with a brand-new profile: the first-run wizard runs Provider (OpenAI), then Sign in (the owner pasted the key: dots only in every frame, checked frame by frame), then Model (103 models live, searched to `gpt-5.4-mini`), then Connect & test ("answered in 3083 ms"), then the chat home. Afterwards the profile, its file vault and its Electron folder were deleted.
 
