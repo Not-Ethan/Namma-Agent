@@ -2609,6 +2609,27 @@ From `STAND_OUT.md`:
 
 ## 10. Change log
 
+- **2026-11-30 (launch kit: session 2 recorded):** all desktop clips are recorded on the installed app with OBS window capture, demo profile:
+  - On 2.4.2: D03, D04, D06, D07, D08, D11, D13, D14, D15, D16, D18, D19.
+  - On 2.4.3: D02, D05, D09, D10, D12, D17.
+
+  How the 2.4.3 fixes showed up on camera:
+  - **D02:** three Legatus sub-agents made 8, 8 and 15 tool calls. Each still shows "partial" because the model capped max_steps at 4.
+  - **D05:** "Improve now" backfilled triples. The graph went from 0 to 6 entities and 5 relations: You → vegetarian, gym, Priya, Rust learner, TrailMate.
+  - **D12:** the project shows "python" and auto-detects `python -m unittest discover -q`. `/test` → 2 failures diagnosed → "Fix the failing test" → approval → +1 −1 diff, checks passing, Revert.
+  - **D10:** after "Forget it", the full SSH pairing again, then hostname `namma` behind the new "approval to run a command" wording.
+  - **D09:** watcher re-created (old one deleted off camera).
+
+  Recording-side lessons:
+  - Never `open_application` the app. It started a second instance on the owner's normal profile (killed at once; the only change was its port, and the settings file was restored byte-identical from the backup). Bring the demo window forward by PID.
+  - A 3-hour idle stretch left OBS recording. The stop timed out; StopRecord directly, raw file deleted.
+
+  Product notes (not fixed):
+  - gpt-5.4-mini's coding-room replies came out duplicated twice. It's in the model output; no code path concatenates.
+  - Sub-agents' `site:` web searches often return "no results".
+  - The Learning Room insights panel says "No diagrams yet" after inline Mermaid diagrams.
+
+  Left: D01 (owner pastes a key into a fresh profile), sessions 3–4, then the edit.
 - **2026-11-30 (installer: restart on update):** updating the Oracle VPS from 2.4.2 to 2.4.3 by re-running `install.sh` worked for the files. The UI source had changed, so `.source-tree` didn't match, and it downloaded `namma-agent-webui-2.4.3-3b46d570a133.tar.gz`, no Node. But the service kept running the old code: `systemctl enable --now` does nothing to an active unit (ActiveEnterTimestamp unchanged). Step 9 now does `systemctl enable` + `systemctl restart`. test_deploy asserts the restart and that `enable --now` is gone. After a manual restart, the box logs `starting Namma Agent v2.4.3`.
 - **2026-11-30 (release 2.4.3):** version 2.4.3 (`version.py`, `desktop/package.json` + lock), CHANGELOG 2.4.3 with the session-2 fixes: sub-agent token budget floor, core-memory saves get graph triples (+ consolidation backfill), present-tense approval card, unclosed typed question block dropped, test detection in plain Python folders. Session 2 recorded so far (window capture, demo profile on 2.4.2): D03, D06, D07, D08, D14, D15, D16 (Edge window), D04 (all three facts recalled), D11, D18 (usable up to the re-teach), D19, D13. Waiting on 2.4.3: D02, D17, D05, D12; also D10, D09 (re-takes, hosted). Then D01 with the owner's key paste.
 - **2026-11-30 (fix: test detection in a plain Python folder):** recording D12 (coding agent on `D:\NammaLaunch\demo\calc`: `pricing.py` + `test_pricing.py`, unittest, no pyproject), `/test` answered "no `all` command configured or detected": `coding_tools.detect_stack` only recognised Python via pyproject/setup.py/requirements.txt. Now any top-level `.py` file counts. Tests come from pytest config (pytest.ini, conftest.py, pyproject mentions pytest) → pytest; else `test_*.py` / `*_test.py` at the root or in `tests/` → `python -m unittest discover -q` (`-s tests` for a tests folder) when they import unittest and never pytest, otherwise pytest. Two tests in test_projects_agent.py (fail on the old code; one really runs the detected command and sees the failing test). Python 1,863 passed, 3 skipped. Also seen: gpt-5.4-mini sometimes streams its answer twice in one chat completion (the /test reply repeated its paragraph). It's in the model output itself, not in our join; noted, not fixed.
