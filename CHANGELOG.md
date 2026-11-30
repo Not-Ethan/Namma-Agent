@@ -3,7 +3,10 @@
 All notable changes to this project are documented here. The format is loosely
 based on [Keep a Changelog](https://keepachangelog.com/).
 
-## [Unreleased]
+## [2.4.3] — 2026-11-30
+
+More fixes found while recording the launch demos: sub-agents, the memory graph, the
+Learning Room and the coding agent.
 
 ### Fixed
 - **Sub-agents get a token budget they can work in.** `delegate_task`'s `budget.max_tokens`
