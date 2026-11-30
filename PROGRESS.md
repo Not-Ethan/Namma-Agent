@@ -2609,6 +2609,13 @@ From `STAND_OUT.md`:
 
 ## 10. Change log
 
+- **2026-11-30 (2.4.4 deployed; winget 2.4.4 prepared):** Release v2.4.4 (970fa26) green on all 7 jobs, 11 assets.
+  - **VPS:** updated by re-running `install.sh`. The service restarted onto v2.4.4 by itself (ActiveEnterTimestamp = the run, so the restart fix is confirmed on the real box). The prebuilt UI `a97007ee33ae` was installed with no Node.
+  - **Desktop:** the owner's installed app was updated to 2.4.4 with its silent setup (digest = GitHub's). The owner's `desktop-settings.json` is byte-identical.
+  - **Phone:** app updated in place to 2.4.4 over adb (same signing key; data kept).
+  - **winget:** manifests generated from the released `NammaAgentSetup-2.4.4.exe` (SHA-256 170A8A9A…07E3A = the release digest), `winget validate` passed, and no other open PR for the package. The PR body is written.
+    - The files are kept in `D:\NammaLaunch\build\winget-2.4.4` (`installers/winget/manifests` is gitignored and the winget tests delete it).
+    - [!] Not submitted: opening the PR on microsoft/winget-pkgs needs the owner's go-ahead. winget lists 2.4.0 until it's merged.
 - **2026-11-30 (release 2.4.4):** three fixes from reviewing the recorded clips, plus the already-merged Android reminder label and installer restart.
   - **Sub-agent round floor:** `delegation.MIN_CHILD_STEPS = 8`; `_step_limit` raises a model's `budget.max_steps` to it, capped by the configured limit. The tool schema says so. In D02/D17 every child had shown "partial" at 4 rounds.
   - **`site:` search fallback:** `web._search` retries a `site:` query that returns nothing with the domain as a plain word and puts that domain's results first, with a note in the result. In D17 a sub-agent's `site:` searches had failed one after another.
