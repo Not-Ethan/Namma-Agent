@@ -168,3 +168,29 @@ def test_flagged_web_page_never_lands_in_the_answer(monkeypatch):
     assert result.content.strip() == "Here are the three repos."
     stored = db.recent_turns(result.session_id)[-1]["content"]
     assert WEB_GUARD_BEGIN not in stored and "recipe blog" not in stored and "page text" not in stored
+
+
+def test_a_site_search_with_no_results_retries_without_site(reg, monkeypatch):
+    """2026-11-30: sub-agents' "site:github.com …" searches kept failing (the HTML
+    endpoint returns nothing for many site: queries)."""
+    seen = []
+
+    def fake(query, limit):
+        seen.append(query)
+        if "site:" in query:
+            return []
+        return [{"title": "Blog post", "url": "https://blog.example/agents", "snippet": ""},
+                {"title": "Repo", "url": "https://github.com/x/agent", "snippet": ""}]
+
+    monkeypatch.setattr(webmod, "_ddg_search", fake)
+    r = reg.execute("web_search", {"query": "site:github.com trending AI agent"})
+    assert r.ok
+    assert seen == ["site:github.com trending AI agent", "github trending AI agent"]
+    assert "without it" in r.content
+    assert r.content.index("github.com/x/agent") < r.content.index("blog.example")   # the aimed-at site first
+
+
+def test_a_plain_search_with_no_results_still_fails(reg, monkeypatch):
+    monkeypatch.setattr(webmod, "_ddg_search", lambda q, n: [])
+    r = reg.execute("web_search", {"query": "nothing matches this"})
+    assert not r.ok and "no results" in r.error

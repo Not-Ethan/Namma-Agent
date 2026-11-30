@@ -3,9 +3,21 @@
 All notable changes to this project are documented here. The format is loosely
 based on [Keep a Changelog](https://keepachangelog.com/).
 
-## [Unreleased]
+## [2.4.4] — 2026-11-30
+
+Polish found while preparing the launch videos: sub-agents, web search, the Learning
+Room gallery, Android reminders and the server installer.
 
 ### Fixed
+- **Sub-agents get enough rounds to finish.** A model could cap a child at 4 tool rounds
+  (`budget.max_steps`), and research children came back "partial" mid-search. A child
+  now gets at least 8 rounds (never more than your Sub-agent step limit).
+- **`site:` web searches no longer come back empty.** The search endpoint often returns
+  nothing for `site:github.com …`. Such a search now retries without `site:` and lists
+  that site's pages first, and the result says so.
+- **Lesson diagrams appear in the topic's "Visuals & demos".** Diagrams the teacher draws
+  inline (Mermaid) were never counted, so the gallery said "No diagrams yet" under a
+  lesson full of them. Each is now recorded, titled from its own labels.
 - **Re-running the server installer restarts the agent.** Re-running `deploy/install.sh`
   is the documented update, but it used `systemctl enable --now`, which leaves a running
   service on the old code. It now restarts the service. (The installer is fetched from

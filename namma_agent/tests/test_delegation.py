@@ -428,8 +428,14 @@ def test_sub_agent_step_limit_setting():
     assert mgr._step_limit({}) == 12                       # unset → follows the main agent
     cfg["delegation"] = {"max_steps": 40}                  # a Settings edit applies without a rebuild
     assert mgr._step_limit({}) == 40                       # its own limit wins over the main agent's
-    assert mgr._step_limit({"budget": {"max_steps": 5}}) == 5   # a model may only lower it
+    assert mgr._step_limit({"budget": {"max_steps": 10}}) == 10  # a model may only lower it
     assert mgr._step_limit({"budget": {"max_steps": 99}}) == 40
+    # ...but not below a working floor (4 rounds left every child "partial", 2026-11-30)
+    from namma_agent.core.delegation import MIN_CHILD_STEPS
+    assert mgr._step_limit({"budget": {"max_steps": 4}}) == MIN_CHILD_STEPS
+    cfg["delegation"] = {"max_steps": 6}                   # the floor never exceeds the setting
+    assert mgr._step_limit({"budget": {"max_steps": 3}}) == 6
+    cfg["delegation"] = {"max_steps": 40}
     cfg["delegation"] = {"max_steps": "junk"}
     assert mgr._step_limit({}) == 12
     cfg["delegation"] = {"max_steps": 0}

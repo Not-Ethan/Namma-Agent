@@ -208,9 +208,20 @@ def _search(args: dict) -> ToolResult:
         return ToolResult(ok=False, content="", error="no query given")
     limit = max(1, min(int(args.get("limit", 5)), 10))
     results = _ddg_search(query, limit)
+    note = ""
+    if not results and "site:" in query.lower():
+        # The HTML endpoint often answers "site:" queries with nothing (sub-agents' searches
+        # kept failing, 2026-11-30). Retry with the domain as a plain word and put that
+        # domain's pages first, so the search still lands where it was aimed.
+        domains = [d.lower().strip("/") for d in re.findall(r"(?i)\bsite:(\S+)", query)]
+        loose = re.sub(r"(?i)\bsite:(\S+)", lambda m: m.group(1).split(".")[0], query)
+        results = _ddg_search(" ".join(loose.split()), limit)
+        results.sort(key=lambda r: not any(d in r["url"].lower() for d in domains))
+        if results:
+            note = " (no results with site:, so these are from the same search without it)"
     if not results:
         return ToolResult(ok=False, content="", error=f"no results for: {query}")
-    lines = [f"Search results for {query!r}:"]
+    lines = [f"Search results for {query!r}{note}:"]
     for i, r in enumerate(results, 1):
         lines.append(f"{i}. {r['title']}\n   {r['url']}")
         if r.get("snippet"):

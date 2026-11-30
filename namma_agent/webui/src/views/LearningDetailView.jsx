@@ -411,17 +411,27 @@ function Analytics({ insights, memory = [], preferences = [], onRemovePreference
       <Tile label="Visuals & demos" icon={<ImageIcon />} className="sm:col-span-2 lg:col-span-2">
         {artifacts.length ? (
           <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
-            {artifacts.map((a, i) => (
-              <a key={i} href={a.url} target="_blank" rel="noreferrer noopener"
-                 className="group block rounded-xl border border-border overflow-hidden hover:shadow-soft hover:-translate-y-0.5 transition" title={a.title || a.kind}>
-                {a.kind === "diagram" || a.kind === "image" ? (
-                  <img src={a.url} alt={a.title || a.kind} loading="lazy" className="w-full h-24 object-cover bg-white" />
-                ) : (
-                  <div className="h-24 grid place-items-center text-xs font-medium text-brand-deep bg-accent-wash capitalize">{a.kind}</div>
-                )}
-                <div className="px-2.5 py-1.5 text-2xs truncate text-fg-muted">{a.title || a.kind}</div>
-              </a>
-            ))}
+            {artifacts.map((a, i) => {
+              const body = (
+                <>
+                  {a.url && (a.kind === "diagram" || a.kind === "image") ? (
+                    <img src={a.url} alt={a.title || a.kind} loading="lazy" className="w-full h-24 object-cover bg-white" />
+                  ) : (
+                    <div className="h-24 grid place-items-center text-xs font-medium text-brand-deep bg-accent-wash capitalize">{a.kind}</div>
+                  )}
+                  <div className="px-2.5 py-1.5 text-2xs truncate text-fg-muted">{a.title || a.kind}</div>
+                </>
+              );
+              // Diagrams drawn inline in the lesson have no file to open: a plain tile, not a dead link.
+              return a.url ? (
+                <a key={i} href={a.url} target="_blank" rel="noreferrer noopener"
+                   className="group block rounded-xl border border-border overflow-hidden hover:shadow-soft hover:-translate-y-0.5 transition" title={a.title || a.kind}>
+                  {body}
+                </a>
+              ) : (
+                <div key={i} className="block rounded-xl border border-border overflow-hidden" title={a.title || a.kind}>{body}</div>
+              );
+            })}
           </div>
         ) : <div className={empty}>No diagrams or demos yet — they'll gather here as you learn.</div>}
       </Tile>

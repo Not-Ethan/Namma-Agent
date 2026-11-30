@@ -2819,6 +2819,32 @@ class NammaAgentService(SetupMixin):
         prov.context_window = int(prof.get("context_window") or 0)
         return prov
 
+    def _record_inline_visuals(self, session_id: Optional[str], content: str) -> None:
+        """A Learning Room teacher often draws its diagram inline (a ```mermaid block)
+        instead of calling render_diagram. Those never reached the topic's "Visuals &
+        demos" gallery, which then said "No diagrams yet" under a lesson full of them
+        (2026-11-30). Record each one, titled from its own node labels."""
+        import re as _re
+        if not session_id or "```" not in content:
+            return
+        try:
+            topic = self.db.get_topic_by_session(session_id)
+        except Exception:  # noqa: BLE001
+            return
+        if not topic:
+            return
+        for block in _re.findall(r"```mermaid[ \t]*\n(.*?)```", content, _re.S | _re.I):
+            labels = [lab.strip() for lab in _re.findall(r'[\[\(\{]"?([^\]\)\}"|]{2,60})"?[\]\)\}]', block)]
+            seen: list[str] = []
+            for lab in labels:
+                if lab and lab not in seen:
+                    seen.append(lab)
+            title = " → ".join(seen[:3]) or "Lesson diagram"
+            try:
+                self.db.record_artifact(topic["id"], "lesson diagram", "", title[:120])
+            except Exception:  # noqa: BLE001 — the gallery never breaks a turn
+                return
+
     def run_turn(
         self,
         text: str,
@@ -2879,11 +2905,14 @@ class NammaAgentService(SetupMixin):
         turn_provider = self.provider_for(model_id)
         prov_token = set_current_provider(turn_provider)
         try:
-            return self.agent.process_turn(
+            result = self.agent.process_turn(
                 text, session_id=session_id, on_token=on_token, approval=approval,
                 mode=mode, should_cancel=should_cancel, emit=emit,
                 provider=turn_provider,
             )
+            self._record_inline_visuals(getattr(result, "session_id", None) or session_id,
+                                        getattr(result, "content", "") or "")
+            return result
         finally:
             reset_current_provider(prov_token)
             set_askpass(None)

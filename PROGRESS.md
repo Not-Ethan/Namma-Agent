@@ -4,7 +4,7 @@
 > and technical decisions. It replaced `Namma_Agent_Port.md` (Hermes parity) and
 > `STAND_OUT.md` (stand-out plan) on 2026-11-25. Both live on in git history.
 >
-> **Last updated:** 2026-11-30 · **Version:** 2.4.3 · **Tests:** see §1
+> **Last updated:** 2026-11-30 · **Version:** 2.4.4 · **Tests:** see §1
 
 ## How to use this file (rules)
 
@@ -32,7 +32,7 @@
 
 | | |
 |---|---|
-| Version | 2.4.3 (`namma_agent/version.py`; `desktop/package.json` matches) |
+| Version | 2.4.4 (`namma_agent/version.py`; `desktop/package.json` matches) |
 | Test suite | **1,863 passed, 3 skipped** (2026-11-30, plain-Python test detection; 1,861 after the unclosed question block; 1,860 after core-memory triples; 1,858 after the sub-agent budget floor; 1,856 after the .env BOM fix; 1,855 after the flagged-page fix; 1,853 at release 2.4.1; 1,849 after the 2.4.0 release fixes; 1,848 after Phase 8 round 7; 1,847 after round 6; 1,844 after round 5; 1,843 after round 4: on-device agent, sub-agents on Android, real default model, hosted reconnect; 1,838 after round 3: hosted-agent mode, QR web links, mobile contract test; 1,805 after the Android restyle; 1,801 after Phase 8 gateway + Telegram revamp; 1,777 after Phase 12 round 5; 1,759 after the doubt desk; 1,753 after Phase 12 round 4; 1,747 after round 3; 1,742 after round 2; 1,735 after Phases 12–14 + BUG-20; 1,686 after Phase 11 round 4 + turn errors; 1,682 after round 3; desktop shell 13 passed; 1,669 after round 2; 1,646 after round 1; desktop shell 11 passed; 1,604 at Phase 9 complete: W1-W4 + Phase 10; desktop shell 9 passed; 1,583 at the integration; 1,440 after W1 slice 6; 1,439 after slice 5; 1,437 after slice 4; 1,424 after slice 1; 1,420 after Phase 5/6; 1,312 after Phase 3) |
 | Web UI tests | **182 passed** (2026-11-30, approval wording; 181 before) — `cd namma_agent/webui && npm test` (Vitest + React Testing Library; 179 after Phase 8 round 6; 177 after Phase 8 round 5; 169 after the Android restyle; 168 after Phase 8; 165 before Phase 8; 143 before Phases 12–13; 118 at Phase 9 complete; 106 at the Phase 9 integration; 84 after W1 slice 6; 63 after W1 slice 5; 51 after slice 4; 38 after slice 3; 34 after slice 2; 29 after slice 1) |
 | Run | `python -m namma_agent --server` → http://127.0.0.1:8000 (desktop: `python -m namma_agent`) |
@@ -2609,6 +2609,12 @@ From `STAND_OUT.md`:
 
 ## 10. Change log
 
+- **2026-11-30 (release 2.4.4):** three fixes from reviewing the recorded clips, plus the already-merged Android reminder label and installer restart.
+  - **Sub-agent round floor:** `delegation.MIN_CHILD_STEPS = 8`; `_step_limit` raises a model's `budget.max_steps` to it, capped by the configured limit. The tool schema says so. In D02/D17 every child had shown "partial" at 4 rounds.
+  - **`site:` search fallback:** `web._search` retries a `site:` query that returns nothing with the domain as a plain word and puts that domain's results first, with a note in the result. In D17 a sub-agent's `site:` searches had failed one after another.
+  - **Inline lesson diagrams in the gallery:** `NammaAgentService._record_inline_visuals` records each ```` ```mermaid ```` block of a Learning Room answer as a `lesson diagram` artifact (title from its node labels). LearningDetailView renders artifacts without a URL as plain tiles. D19 had shown "No diagrams yet".
+
+  Tests: test_delegation (floor + cap), two in test_web_screening, one in test_learning_room. Python 1,866 passed, 3 skipped; web UI 182; web UI production build OK. Version 2.4.4, CHANGELOG 2.4.4. Also new: `marketing/launch-2.4.0/MASTER_GUIDE.md` (the owner records and edits everything manually) and `D:\NammaLaunch\Start-Namma-Demo.bat` / `Reset-Namma-Demo.bat`.
 - **2026-11-30 (launch kit: session 4, phone clips):** recorded on the 2.4.3 APK, installed over adb after checking its digest. The owner allowed notifications.
   - **P03 (2 min 50 s, two phone parts joined):** "Run the agent on this phone", OpenAI, the owner pastes the key (masked), `gpt-5.4-mini`, Save and test, then "What can you do on this phone without a computer?" streamed.
   - **P06 (72 s):** an alarm plus a reminder. Clock opens pre-filled (the user taps ✓), then "Used 2 tools". This surfaced the 20:59 label bug, fixed above. The demo alarm was deleted afterwards; the owner's own alarms were untouched.

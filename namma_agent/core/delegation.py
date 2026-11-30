@@ -58,6 +58,9 @@ DEFAULT_CONCURRENCY = 3
 DEFAULT_BACKGROUND_WORKERS = 2
 #: Step cap for a child when neither the parent nor the budget sets one.
 DEFAULT_STEPS = 25
+#: Fewest tool rounds a model's budget.max_steps can give a child (never above the
+#: configured limit). Research children search, read, then write; 4 rounds wasn't enough.
+MIN_CHILD_STEPS = 8
 #: Smallest token budget a child runs under (budget.max_tokens; 0 = off). The budget
 #: counts every round's billable tokens, and one round already re-sends the child's
 #: system prompt and tool definitions (~3-4k). A model asked for 1,200 per child
@@ -528,7 +531,11 @@ class DelegationManager:
             wanted = int((spec.get("budget") or {}).get("max_steps") or 0)
         except (TypeError, ValueError):
             wanted = 0
-        return min(limit, wanted) if wanted > 0 else limit
+        if wanted <= 0:
+            return limit
+        # ...but not below a working minimum: a model gave children 4 rounds, and they
+        # all came back "partial" mid-research (2026-11-30 launch recording).
+        return min(limit, max(wanted, MIN_CHILD_STEPS))
 
     def _execute(self, run: dict, provider: Any, registry: ToolRegistry,
                  parent_cancel: Optional[Callable[[], bool]]) -> None:

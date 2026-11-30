@@ -767,3 +767,21 @@ def test_an_unclosed_typed_question_block_is_dropped():
     assert "qtype" not in _room_text('Look:\n\n```json\n{"qtype": "short", "prompt": "Why?"}', room)
     kept = _room_text("Run this:\n\n```bash\ncargo run", room)
     assert kept.endswith("```bash\ncargo run")
+
+
+def test_inline_lesson_diagrams_reach_the_visuals_gallery():
+    """2026-11-30: the teacher drew its diagrams inline (```mermaid), never via
+    render_diagram, so the topic's "Visuals & demos" said "No diagrams yet"."""
+    svc = _svc()
+    topic, sid = _topic(svc)
+    answer = ("Here's the picture:\n\n```mermaid\nflowchart LR\n  A[\"let s1 = String\"] --> B[\"let s2 = s1\"]\n"
+              "  B --> C[\"s2 owns the String\"]\n```\n\nNow a check.")
+    svc._record_inline_visuals(sid, answer)
+    arts = svc.db.topic_insights(topic["id"])["artifacts"]
+    assert [a["kind"] for a in arts] == ["lesson diagram"]
+    assert arts[0]["title"] == "let s1 = String → let s2 = s1 → s2 owns the String"
+    assert arts[0]["url"] == ""
+    # Outside a learning topic, or without a diagram, nothing is recorded.
+    svc._record_inline_visuals("not-a-topic-session", answer)
+    svc._record_inline_visuals(sid, "No diagram in this one.")
+    assert len(svc.db.topic_insights(topic["id"])["artifacts"]) == 1
