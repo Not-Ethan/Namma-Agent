@@ -22,6 +22,10 @@ based on [Keep a Changelog](https://keepachangelog.com/).
 - **Learning Room checks no longer show as raw JSON.** When the teacher model typed its
   own question block and left it unclosed, the real question card after it was swallowed
   into one code block. An unclosed typed question block is now dropped like a closed one.
+- **The coding agent finds tests in a plain Python folder.** Without a `pyproject.toml`,
+  `setup.py` or `requirements.txt`, a repo of `.py` files with `test_*.py` tests got no
+  test command, so `/test` had nothing to run. Such folders count as Python now, and
+  plain `unittest` suites run with `python -m unittest discover` (no pytest needed).
 
 ## [2.4.2] — 2026-11-30
 

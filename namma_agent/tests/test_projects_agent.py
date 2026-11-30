@@ -218,3 +218,36 @@ def test_rooms_api(proj, tmp_path):
     assert client.post(f"/api/sessions/{sid}/changes/revert", json={"path": "x.py"}).json()["ok"]
     hist = client.get(f"/api/sessions/{sid}").json()
     assert hist["room"]["role"] == "Faber"
+
+
+def test_detect_stack_finds_tests_in_a_plain_python_folder(tmp_path):
+    """2026-11-30 launch recording: pricing.py + test_pricing.py (unittest, no
+    pyproject) got no test command, so the coding agent's /test had nothing to run."""
+    import subprocess
+    import sys
+
+    from namma_agent.core.coding_tools import detect_stack
+    (tmp_path / "pricing.py").write_text("def double(x):\n    return x * 3\n", encoding="utf-8")
+    (tmp_path / "test_pricing.py").write_text(
+        "import unittest\nfrom pricing import double\n\n"
+        "class T(unittest.TestCase):\n    def test_double(self):\n        self.assertEqual(double(2), 4)\n",
+        encoding="utf-8")
+    info = detect_stack(str(tmp_path))
+    assert "python" in info["stack"]
+    cmd = info["checks"]["test"]
+    assert cmd == "python -m unittest discover -q"
+    # ...and that command really runs the suite (and sees the bug).
+    r = subprocess.run([sys.executable, *cmd.split()[1:]], cwd=tmp_path, capture_output=True, text=True,
+                       encoding="utf-8", errors="replace", timeout=60)
+    assert r.returncode != 0 and "test_double" in (r.stdout + r.stderr)
+
+
+def test_detect_stack_prefers_pytest_when_the_tests_use_it(tmp_path):
+    from namma_agent.core.coding_tools import detect_stack
+    (tmp_path / "app.py").write_text("x = 1\n", encoding="utf-8")
+    tests = tmp_path / "tests"
+    tests.mkdir()
+    (tests / "test_app.py").write_text("import pytest\n\ndef test_x():\n    assert True\n", encoding="utf-8")
+    assert detect_stack(str(tmp_path))["checks"]["test"] == "python -m pytest -q"
+    (tmp_path / "notes.txt").write_text("no code", encoding="utf-8")
+    assert detect_stack(str(tmp_path / "tests"))["stack"] == ["python"]   # test files alone are python

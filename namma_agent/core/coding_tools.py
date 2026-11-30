@@ -178,9 +178,26 @@ def detect_stack(workspace: str) -> dict:
     """What the project is built with and the commands that check it."""
     root = Path(workspace)
     stack, checks = [], {}
-    if (root / "pyproject.toml").exists() or (root / "setup.py").exists() or (root / "requirements.txt").exists():
+    root_tests = sorted(root.glob("test_*.py")) + sorted(root.glob("*_test.py"))
+    dir_tests = sorted((root / "tests").glob("test_*.py")) if (root / "tests").is_dir() else []
+    # A plain folder of .py files counts too: the launch demo repo (pricing.py +
+    # test_pricing.py, no pyproject) got no test command, so /test had nothing to run.
+    if ((root / "pyproject.toml").exists() or (root / "setup.py").exists()
+            or (root / "requirements.txt").exists() or any(root.glob("*.py"))):
         stack.append("python")
-        if (root / "tests").exists() or (root / "pytest.ini").exists() or "pytest" in _read(root / "pyproject.toml"):
+        if ((root / "pytest.ini").exists() or (root / "conftest.py").exists()
+                or "pytest" in _read(root / "pyproject.toml")):
+            checks.setdefault("test", "python -m pytest -q")
+        elif root_tests or dir_tests:
+            sample = " ".join(_read(p) for p in (root_tests + dir_tests)[:20])
+            # Plain unittest suites run with the standard library alone (pytest may
+            # not be installed); anything mentioning pytest gets pytest.
+            if "import unittest" in sample and "pytest" not in sample:
+                checks.setdefault("test", "python -m unittest discover -q" if root_tests
+                                  else "python -m unittest discover -s tests -q")
+            else:
+                checks.setdefault("test", "python -m pytest -q")
+        elif (root / "tests").exists():
             checks.setdefault("test", "python -m pytest -q")
         if "ruff" in _read(root / "pyproject.toml") or (root / "ruff.toml").exists():
             checks.setdefault("lint", "ruff check .")
