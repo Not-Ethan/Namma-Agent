@@ -74,6 +74,24 @@ class PhoneTool(
 
 class ToolError(message: String) : Exception(message)
 
+/** When a reminder fires, as epoch millis: [inMinutes] from [nowMs], or the local time [at]
+ *  (ISO, e.g. 2026-12-01T21:00) in [zone]. */
+internal fun reminderDueMillis(inMinutes: Int, at: String, nowMs: Long, zone: ZoneId): Long = when {
+    inMinutes > 0 -> nowMs + inMinutes * 60_000L
+    at.isNotBlank() -> {
+        val due = runCatching { LocalDateTime.parse(at.trim().take(19)).atZone(zone).toInstant().toEpochMilli() }
+            .getOrElse { throw ToolError("Couldn't read the time; use ISO like 2026-12-01T09:00.") }
+        if (due <= nowMs) throw ToolError("That time has already passed.")
+        due
+    }
+    else -> throw ToolError("Say when: in_minutes or at.")
+}
+
+/** The confirmation shows the due time itself. It used to rebuild it as "now + delay in whole
+ *  seconds", which printed 9 PM as 20:59 (seen recording the 2.4 launch demo). */
+internal fun reminderLabel(dueMs: Long, zone: ZoneId): String =
+    java.time.Instant.ofEpochMilli(dueMs).atZone(zone).format(DateTimeFormatter.ofPattern("EEE d MMM, HH:mm"))
+
 private fun schema(vararg props: Pair<String, JsonObject>, required: List<String> = emptyList()): JsonObject =
     jsonOf("type" to "object", "properties" to JsonObject(props.toMap()), "required" to required)
 
@@ -331,20 +349,13 @@ class PhoneTools(private val context: Context, private val db: DeviceDb, private
 
     private fun scheduleReminder(a: JsonObject): String {
         val text = a.s("text").trim().ifEmpty { throw ToolError("What should the reminder say?") }
-        val delayMs = when {
-            a.i("in_minutes") > 0 -> a.i("in_minutes") * 60_000L
-            a.s("at").isNotBlank() -> {
-                val at = runCatching { LocalDateTime.parse(a.s("at").trim().take(19)).atZone(ZoneId.systemDefault()).toInstant().toEpochMilli() }
-                    .getOrElse { throw ToolError("Couldn't read the time; use ISO like 2026-12-01T09:00.") }
-                (at - System.currentTimeMillis()).also { if (it <= 0) throw ToolError("That time has already passed.") }
-            }
-            else -> throw ToolError("Say when: in_minutes or at.")
-        }
-        val req = OneTimeWorkRequestBuilder<ReminderWorker>().setInitialDelay(delayMs, TimeUnit.MILLISECONDS)
+        val zone = ZoneId.systemDefault()
+        val now = System.currentTimeMillis()
+        val due = reminderDueMillis(a.i("in_minutes"), a.s("at"), now, zone)
+        val req = OneTimeWorkRequestBuilder<ReminderWorker>().setInitialDelay(due - now, TimeUnit.MILLISECONDS)
             .setInputData(workDataOf("text" to text)).addTag("namma-reminder").build()
         WorkManager.getInstance(context).enqueue(req)
-        val at = ZonedDateTime.now().plusSeconds(delayMs / 1000)
-        return "Reminder set for ${at.format(DateTimeFormatter.ofPattern("EEE d MMM, HH:mm"))}: $text"
+        return "Reminder set for ${reminderLabel(due, zone)}: $text"
     }
 
     // ── web ─────────────────────────────────────────────────────────────────

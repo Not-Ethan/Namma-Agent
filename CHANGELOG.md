@@ -10,6 +10,9 @@ based on [Keep a Changelog](https://keepachangelog.com/).
   is the documented update, but it used `systemctl enable --now`, which leaves a running
   service on the old code. It now restarts the service. (The installer is fetched from
   `main`, so this applies to every install from now on.)
+- **Android: a reminder confirms the time you asked for.** "Remind me at 9 PM" was
+  confirmed as "20:59". The reminder itself fired on time; only the confirmation was
+  rebuilt from a rounded-down delay. It now shows the due time.
 
 ## [2.4.3] — 2026-11-30
 
