@@ -2609,6 +2609,13 @@ From `STAND_OUT.md`:
 
 ## 10. Change log
 
+- **2026-11-30 (launch kit: D01 + a vault isolation gap):** D01 recorded (85 s) on the installed 2.4.3 app with a brand-new profile: the first-run wizard runs Provider (OpenAI), then Sign in (the owner pasted the key: dots only in every frame, checked frame by frame), then Model (103 models live, searched to `gpt-5.4-mini`), then Connect & test ("answered in 3083 ms"), then the chat home. Afterwards the profile, its file vault and its Electron folder were deleted.
+
+  [!] Known issue found on the first attempt: a profile with its own `NAMMA_DATA_DIR` still reads the shared OS vault (Windows Credential Manager, `NammaAgent/<NAME>`). The "fresh" profile found the owner's real stored OpenAI key, skipped Sign in and ran one test call on `gpt-5.6-terra`. `NAMMA_VAULT_BACKEND=file` isolates a profile; D01 was re-run with it.
+
+  Follow-up: decide whether a non-default data dir should namespace its vault entries (e.g. `NammaAgent:<dir hash>/<NAME>`), with a migration for the default profile.
+
+  Session 2 (D01–D19) is now complete.
 - **2026-11-30 (launch kit: session 2 recorded):** all desktop clips are recorded on the installed app with OBS window capture, demo profile:
   - On 2.4.2: D03, D04, D06, D07, D08, D11, D13, D14, D15, D16, D18, D19.
   - On 2.4.3: D02, D05, D09, D10, D12, D17.
