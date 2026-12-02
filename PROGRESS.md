@@ -2566,7 +2566,7 @@ From `Namma_Agent_Port.md`:
 - [ ] Verify the licences of bundled media (sounds, icons); MIT covers code only.
 
 From `STAND_OUT.md`:
-- [~] README: the 30-second GIF slot is still a placeholder (needs demo recordings).
+- [x] README: the GIF slot is filled with `docs/assets/readme_demo.gif` from the launch video (2026-12-02).
 - [ ] Enable GitHub Pages (branch `gh-pages`) in repo settings for the mkdocs site.
 - [ ] Demo recordings: watcher → Telegram ping, injection quarantine, weekly learning
   report.
@@ -2608,6 +2608,13 @@ From `STAND_OUT.md`:
 ---
 
 ## 10. Change log
+
+- **2026-12-02 (launch: repo readiness, OUTREACH §0):** the final hero video (`D:\NammaLaunch\out\hero_16x9\hero_16x9.mp4`, 4K, 3:18) is the source for every asset.
+  - **README:** the `TODO(Phase 4 demo assets)` GIF slot is filled: `docs/assets/readme_demo.gif` (seven cuts, 880 px, 6.8 MB), plus release / license / CI / winget badges, the winget line, a launch-video link and a new **FAQ** section (SmartScreen, cost, data, Mac/Linux, 24/7 hosting, channel trust, contributing). The Android section now lists all **three places the agent runs** (this computer, hosted over SSH, on the phone); the stale "Tray → Connect to a remote agent…" line now says tray → **Runs on**. FAQ claims checked against the code: the release workflow hashes only the web-UI tarball, so the FAQ cites winget's pinned SHA-256 instead; macOS `.dmg` and Linux AppImage exist on v2.4.4; no telemetry (the only non-model call is the GitHub update check).
+  - **Screenshots:** `docs/assets/screens/` (sub-agents, injection caught, Learning Room, coding agent, Android), cropped from the video without its letterbox.
+  - **GitHub:** Discussions enabled; 8 starter issues #7–#14 (7 `good first issue`, #13 `help wanted`), each with file pointers, tests and a done-when; welcome + FAQ discussion #15 (Announcements); v2.4.4 release gets `Namma-Agent-2.4-launch-1080p.mp4` (22 MB) and a video + screenshots header.
+  - **Left for the owner (`[!]`, web UI only, no API):** upload the social preview image; pin discussion #15. Swap the release / README video link for YouTube once it's uploaded.
+  - No code changed; test counts unchanged (§1).
 
 - **2026-11-30 (CI: two ubuntu jobs red on 752ac0d):** two problems, neither of them an app bug.
   - **ubuntu py3.12:** `test_background_pool_is_bounded_and_reports_back_into_the_chat` failed on a test race. A background run's status turns final inside `_execute`, and `_report` writes the chat turn and sends it a moment later. The test now waits for both reports and both sends (5 s cap). Reproduced by delaying `_report` 0.4 s: the old test fails and the new one passes.

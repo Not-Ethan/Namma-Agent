@@ -11,8 +11,25 @@ event-driven **watchers** that reach out when things happen, a weekly
 **self-review** that turns "it learns you" into a number with a trend line, and
 a **layered trust model that is on by default and visible in the UI**.
 
-<!-- TODO(Phase 4 demo assets): 30-second GIF here — watcher catches an email →
-     Telegram ping → injection quarantine → weekly learning report. -->
+[![Latest release](https://img.shields.io/github/v/release/SanthoshReddy352/Namma-Agent?label=release)](https://github.com/SanthoshReddy352/Namma-Agent/releases/latest)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![CI](https://github.com/SanthoshReddy352/Namma-Agent/actions/workflows/ci.yml/badge.svg)](https://github.com/SanthoshReddy352/Namma-Agent/actions/workflows/ci.yml)
+[![winget](https://img.shields.io/badge/winget-SanthoshReddy352.NammaAgent-0078D4)](#install-the-desktop-app-windows-recommended)
+
+```powershell
+winget install SanthoshReddy352.NammaAgent
+```
+
+<p align="center">
+  <img src="docs/assets/readme_demo.gif" alt="Namma Agent: a Telegram message answered by the agent on a free Oracle server, parallel sub-agents, a prompt-injection attempt caught, an approval card, the agent running on an Android phone, the Learning Room tutor and the coding agent fixing a failing test" width="880">
+</p>
+
+<p align="center">
+  <b><a href="https://github.com/SanthoshReddy352/Namma-Agent/releases/download/v2.4.4/Namma-Agent-2.4-launch-1080p.mp4">▶ Watch the 3-minute launch video</a></b>
+  · <a href="https://github.com/SanthoshReddy352/Namma-Agent/releases/latest">Download</a>
+  · <a href="#faq">FAQ</a>
+  · <a href="https://github.com/SanthoshReddy352/Namma-Agent/discussions">Discussions</a>
+</p>
 
 Everything lives in the [`namma_agent/`](namma_agent/) Python package. No local-model
 stack, no Docker requirement, no vendor server holding your data — it runs
@@ -240,15 +257,20 @@ token, and the zero-open-ports Telegram gateway by default.
 A native Android app (Kotlin + Jetpack Compose) gives you the whole agent on your
 phone: chats, Projects, the Learning Room with tap-to-answer questions, agents
 and personas, memory, automations, settings and notifications. It connects to
-**your** agent (desktop, home server or a hosted VM); nothing runs on someone
-else's cloud. The phone is optional: the desktop and web apps never need it.
+**your** agent (desktop, home server or a hosted VM), or runs the agent **on the
+phone itself**; nothing runs on someone else's cloud. The phone is optional: the
+desktop and web apps never need it.
 
-The desktop app has **two modes**:
+There are **three places your agent can run**, and the devices link to each other:
 
 | Mode | Where the work happens | Phone links through |
 |---|---|---|
-| **This computer** (default) | On your PC: its files, browser and apps | The desktop: Settings → Devices → *Allow phones on this Wi-Fi* |
-| **Hosted agent** | On your server (Oracle free tier, any VPS). The desktop is only the window onto it. | The desktop, which relays to the server. Or the server directly, if it has its own HTTPS address |
+| **This computer** (desktop default) | On your PC: its files, browser and apps | The desktop: Settings → Devices → *Allow phones on this Wi-Fi* |
+| **Hosted agent** | On your server (Oracle free tier, any VPS). The desktop is only the window onto it, over plain SSH. | The desktop, which relays to the server. Or the server directly, if it has its own HTTPS address |
+| **On this phone** | In the Android app, with your own API key. Phone tools only: web, files in a private workspace, reminders, and drafts of emails, texts and calendar events that you send yourself. No shell. | Nothing to link: no PC or server needed |
+
+Each linked device gets its own revocable key (like WhatsApp's linked devices), and the
+desktop and phone fail over between routes (Wi-Fi, SSH, a public address) on their own.
 
 **Daily use with a hosted agent (e.g. Oracle free tier):**
 
@@ -281,8 +303,8 @@ Both print a pairing QR. In these modes every remote caller needs a paired key.
 To build the app yourself: `cd mobile/android && ./gradlew installDebug`. See
 [mobile/android/README.md](mobile/android/README.md).
 
-The desktop app can also be a client of a hosted agent: Tray → **Connect to a
-remote agent…**.
+To switch the desktop app between your PC and a hosted agent at any time: tray →
+**Runs on**.
 
 ---
 
@@ -546,6 +568,45 @@ Each degrades gracefully — if the binary is missing, the tool returns a clear
 python -m pytest namma_agent/tests/ -q       # full suite, offline/mocked, no API key
 python scripts/memory_eval.py --mock         # memory benchmark, offline
 ```
+
+---
+
+## FAQ
+
+**Windows says "Windows protected your PC".**
+The installer isn't code-signed yet. Choose **More info → Run anyway**. It is built by the
+public [release workflow](.github/workflows/release.yml) from this repository, and
+`winget install` checks the installer against the SHA-256 pinned in its manifest.
+
+**Is it free?**
+Namma Agent is free and MIT licensed. You bring your own model: a paid API key (Claude,
+GPT, Gemini, OpenRouter, Groq and others), or free local models with Ollama or LM Studio.
+
+**Does my data leave my machine?**
+Only the model calls, and only to the provider you choose (plus a check of this repo's
+GitHub releases for updates). There is no Namma server and no telemetry. Chats, memory and
+keys stay on your PC, your server or your phone.
+
+**Does it work on a Mac or Linux?**
+Each release has macOS `.dmg` builds (Apple Silicon and Intel, not code-signed yet) and a
+Linux AppImage, and the agent runs from source anywhere Python does, including any Linux
+VPS as a service. Windows gets the most testing; macOS the least.
+
+**Can it run 24/7 without my PC on?**
+Yes. Put it on Oracle's free tier (about 30 minutes with the
+[walkthrough](docs/DEPLOY_ORACLE.md)) and connect to it from the desktop app over SSH,
+from your phone, or from Telegram.
+
+**Can someone message my agent and make it do things?**
+Every channel has a trust level. Messages from untrusted channels can't run destructive
+tools or write memory, everything the agent reads from the web, documents and email is
+screened for prompt injection, and destructive tools always ask you first. The full model,
+including what it does *not* protect against, is in [docs/SECURITY.md](docs/SECURITY.md).
+
+**How do I help?**
+Pick a [good first issue](https://github.com/SanthoshReddy352/Namma-Agent/labels/good%20first%20issue),
+read [CONTRIBUTING.md](CONTRIBUTING.md), or say hi in
+[Discussions](https://github.com/SanthoshReddy352/Namma-Agent/discussions).
 
 ---
 
