@@ -4,7 +4,7 @@
 > and technical decisions. It replaced `Namma_Agent_Port.md` (Hermes parity) and
 > `STAND_OUT.md` (stand-out plan) on 2026-11-25. Both live on in git history.
 >
-> **Last updated:** 2026-11-30 · **Version:** 2.4.4 · **Tests:** see §1
+> **Last updated:** 2026-12-02 · **Version:** 2.4.4 · **Tests:** see §1
 
 ## How to use this file (rules)
 
@@ -2608,6 +2608,22 @@ From `STAND_OUT.md`:
 ---
 
 ## 10. Change log
+
+- **2026-12-02 (timezone conversion, #9):** `namma_agent/tools/timezones.py` adds the
+  offline `convert_time` tool, auto-discovered under **Settings → Toolsets → timezones**.
+  It accepts IANA zones, documented fixed-offset abbreviations (IST means India),
+  ISO datetimes, today's local clock time, and the current instant. Results include
+  dates and UTC offsets; nonexistent and ambiguous local times return actionable errors.
+  - **Windows:** `namma_agent/requirements.txt` installs `tzdata` on Windows because
+    that platform has no system IANA database. Minimal installs without data get a
+    `pip install tzdata` hint; conversion itself uses only the standard library.
+  - **Tests:** 30 new cases in `namma_agent/tests/test_timezones.py`; 43 passed with
+    `test_toolsets.py`. Full local Python 3.12.9 suite: **1,868 passed, 18 skipped,
+    13 failed**. All 13 failures were present before the change and involve the
+    local shell launcher (`Exception occurred in preexec_fn.`), including the
+    delegation harness's `py-count` case. No new failures. Ruff passed.
+  - **[!]** `graphify update .` could not run because `graphify` is not installed
+    in the validation environment.
 
 - **2026-12-02 (launch: repo readiness, OUTREACH §0):** the final hero video (`D:\NammaLaunch\out\hero_16x9\hero_16x9.mp4`, 4K, 3:18) is the source for every asset.
   - **README:** the `TODO(Phase 4 demo assets)` GIF slot is filled: `docs/assets/readme_demo.gif` (seven cuts, 880 px, 6.8 MB), plus release / license / CI / winget badges, the winget line, a launch-video link and a new **FAQ** section (SmartScreen, cost, data, Mac/Linux, 24/7 hosting, channel trust, contributing). The Android section now lists all **three places the agent runs** (this computer, hosted over SSH, on the phone); the stale "Tray → Connect to a remote agent…" line now says tray → **Runs on**. FAQ claims checked against the code: the release workflow hashes only the web-UI tarball, so the FAQ cites winget's pinned SHA-256 instead; macOS `.dmg` and Linux AppImage exist on v2.4.4; no telemetry (the only non-model call is the GitHub update check).

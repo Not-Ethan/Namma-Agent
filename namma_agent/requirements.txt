@@ -38,6 +38,7 @@ pillow                   # tray icon image loading (pystray's image backend)
 #            distro's system PyGObject into the venv, so usually no extra install.
 
 # ── TOOL EXTRAS (optional — features degrade gracefully without these) ──
+tzdata; sys_platform == "win32"  # convert_time: Windows has no system IANA timezone database
 ddgs                     # web_search backend (renamed from duckduckgo-search; falls back to keyless HTML)
 requests                 # render_diagram: hosted mermaid.ink rendering (primary, no local browser)
 mermaid-cli              # render_diagram: LOCAL/offline mermaid → PNG fallback (drives headless Chromium via Playwright; run: playwright install chromium)
